@@ -45,6 +45,28 @@ describe("WaybackFetch (mocked HTTP)", () => {
     expect(cdxCall?.[0]).toMatch(/to=20260602/);
   });
 
+  it("queries CDX with limit=-4 and without from=0 / collapse=digest (cheap nearest-snapshot query)", async () => {
+    const fetcher = vi.fn<Fetcher>(async (url) => {
+      if (url.includes("/cdx/search/cdx")) {
+        return {
+          status: 200,
+          body: JSON.stringify([
+            ["timestamp", "original"],
+            ["20240101000000", "https://example.com/"],
+          ]),
+        };
+      }
+      return { status: 200, body: "<p>ok</p>" };
+    });
+    const tool = new WaybackFetch(fetcher);
+    await tool.execute({ url: "https://example.com/" }, { asof: ASOF });
+    const cdxCall = fetcher.mock.calls.find((c) => c[0].includes("/cdx/search/cdx"));
+    const cdxUrl = cdxCall?.[0] ?? "";
+    expect(cdxUrl).toContain("limit=-4");
+    expect(cdxUrl).not.toContain("from=0");
+    expect(cdxUrl).not.toContain("collapse=digest");
+  });
+
   it("picks the latest snapshot <= T, not one strictly after", async () => {
     const fetcher = vi.fn<Fetcher>(async (url) => {
       if (url.includes("/cdx/search/cdx")) {

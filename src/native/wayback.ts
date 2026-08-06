@@ -57,17 +57,26 @@ export class WaybackFetch implements NativeTool {
    * Query the CDX API for the latest snapshot of `url` with timestamp <= `asof`
    * (formatted YYYYMMDD). Returns the snapshot timestamp (YYYYMMDDHHMMSS) or null if
    * none exists.
+   *
+   * `limit=-4` (negative limit) asks the CDX server for the last N rows of the index
+   * at-or-before `to` directly, server-side — the cheap way to ask for "nearest".
+   * `from=0` + `collapse=digest` (the original P2 query shape) forces a full-index
+   * scan for a heavily-crawled URL and was observed live to take 60+ seconds and get
+   * throttled on repeat queries; `limit=-4` avoids the scan. `filter=statuscode:200`
+   * is kept for headroom in case some of the last few rows get filtered out. The
+   * existing "last data row wins" loop below is unchanged — CDX still returns rows in
+   * ascending timestamp order.
    */
   private async nearestSnapshot(url: string, asof: string): Promise<string | null> {
     const to = asof.replaceAll("-", "");
     const cdx =
       "https://web.archive.org/cdx/search/cdx" +
       `?url=${encodeURIComponent(url)}` +
-      `&from=0&to=${to}` +
+      `&to=${to}` +
       "&output=json" +
       "&fl=timestamp,original" +
       "&filter=statuscode:200" +
-      "&collapse=digest";
+      "&limit=-4";
     const resp = await this.fetcher(cdx);
     if (resp.status !== 200 || resp.body.length === 0) {
       return null;
