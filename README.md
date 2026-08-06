@@ -87,9 +87,14 @@ client (MCP) --stdio--> dm-proxy (this server)
   T exists, it returns a period-authentic failure (`fetch failed: could not reach the
   page`) that never mentions archives, snapshots, or dates.
 - **`dm_market_daily({ ticker, lookback_days? })`** (tier 1a) — daily OHLCV bars
-  from Stooq (keyless CSV), truncated to rows with date <= T, returning the last
-  `lookback_days` (default 90) as `{ ticker, bars: [{date,o,h,l,c,v}] }. An unknown
-  symbol or empty CSV returns a period-authentic `no data for symbol` error.
+  from the Yahoo Finance v8 chart API (keyless, requires a browser User-Agent),
+  requested with `period1`/`period2` bounded to `[T - ~2*lookback_days, end of T]`
+  and additionally truncated to rows with date <= T as belt-and-braces, returning
+  the last `lookback_days` (default 90) as `{ ticker, bars: [{date,o,h,l,c,v}] }`.
+  The response's `meta` object (present-day `regularMarketPrice`/`regularMarketTime`)
+  is never read — only `timestamp[]` and `indicators.quote[0]` are parsed. Ticker is
+  normalized (trim + uppercase). An unknown symbol, non-200 response, or malformed
+  JSON returns a period-authentic `no data for symbol` error.
 
 Both native tools take their HTTP fetcher by construction (config injection), so unit
 tests run fully offline against recorded fixture payloads.
@@ -123,9 +128,9 @@ defence.
   Set `DM_LEAK_PROBE_BREAK=1` to demonstrate detection: the mock emits leaky payloads
   and the proxy starts with `DM_DISABLE_SCRUB=1`, so a post-T date and an
   `archive.org` URL survive — the probe then exits nonzero naming them.
-- `npm run smoke:live` — hits the REAL Wayback CDX + snapshot and the REAL Stooq CSV
-  for one hardcoded case each and prints results. **Not** part of `npm test`; it needs
-  network and may fail without it.
+- `npm run smoke:live` — hits the REAL Wayback CDX + snapshot and the REAL Yahoo
+  Finance v8 chart API for one hardcoded case each and prints results. **Not** part of
+  `npm test`; it needs network and may fail without it.
 
 ### Test coverage
 
@@ -198,7 +203,7 @@ src/
     types.ts          NativeTool interface, Fetcher type, periodError helper
     http.ts           real fetcher + DM_NATIVE_HTTP=mock fixture fetcher (+ leak-probe break)
     wayback.ts        dm_wayback_fetch: CDX nearest-snapshot, id_ fetch, text extraction
-    market.ts         dm_market_daily: Stooq CSV parse, truncate at T, lookback window
+    market.ts         dm_market_daily: Yahoo v8 chart API parse, truncate at T, lookback window
     index.ts          native tool registry helpers (dm_ namespace)
 test/
   fixtures/stub-server.ts   tiny MCP stdio server (echo, add) + call counter
@@ -207,7 +212,7 @@ test/
   native.test.ts            wayback_fetch / market_daily with mocked HTTP, fully offline
 scripts/
   leak-probe.mjs      adversarial MCP client that drives the proxy and asserts no leaks
-  smoke-live.mjs      live Wayback + Stooq smoke (network required; not in npm test)
+  smoke-live.mjs      live Wayback + Yahoo smoke (network required; not in npm test)
 config/
   downstreams.json   example (mounts the stub)
   tiermap.json       example (passthrough stub + native dm tools)
