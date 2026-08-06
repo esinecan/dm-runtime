@@ -39,4 +39,31 @@ describe("realFetcher (mocked global fetch, no network)", () => {
     expect(typeof ua).toBe("string");
     expect(ua).toMatch(/Mozilla|Chrome|Safari/);
   });
+
+  it("passes an AbortSignal (request timeout) on every request", async () => {
+    let sawSignal: unknown;
+    const fakeFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      sawSignal = init?.signal;
+      return { status: 200, text: async () => "ok" } as Response;
+    });
+    vi.stubGlobal("fetch", fakeFetch);
+
+    const fetcher = realFetcher();
+    await fetcher("https://example.com/whatever");
+
+    expect(sawSignal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("turns a thrown network/timeout error into a non-200 FetchResponse, never a throw", async () => {
+    const fakeFetch = vi.fn(async () => {
+      throw new DOMException("The operation was aborted.", "TimeoutError");
+    });
+    vi.stubGlobal("fetch", fakeFetch);
+
+    const fetcher = realFetcher();
+    const resp = await fetcher("https://example.com/whatever");
+
+    expect(resp.status).toBe(0);
+    expect(resp.body).toBe("");
+  });
 });

@@ -9,19 +9,33 @@ const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
   "Chrome/124.0.0.0 Safari/537.36";
 
+/** Per-request timeout for native HTTP calls. A slow/throttled endpoint fails fast
+ * instead of hanging the tool call. */
+const REQUEST_TIMEOUT_MS = 30_000;
+
 /**
  * Real HTTP fetcher over the global `fetch` (Node >= 18). Follows redirects, sends a
- * browser User-Agent header, reads the body as UTF-8 text. Used by the production
- * proxy.
+ * browser User-Agent header, bounds the request to `REQUEST_TIMEOUT_MS`, reads the
+ * body as UTF-8 text. Used by the production proxy.
+ *
+ * Network errors, aborts, and timeouts are caught here and turned into a `{status: 0,
+ * body: ""}` response rather than a thrown exception, so callers (native tools) run
+ * their existing non-200 period-authentic failure path unchanged — no error text with
+ * leak words ever needs to originate from this layer.
  */
 export function realFetcher(): Fetcher {
   return async (url: string): Promise<FetchResponse> => {
-    const res = await fetch(url, {
-      redirect: "follow",
-      headers: { "User-Agent": BROWSER_USER_AGENT },
-    });
-    const body = await res.text();
-    return { status: res.status, body };
+    try {
+      const res = await fetch(url, {
+        redirect: "follow",
+        headers: { "User-Agent": BROWSER_USER_AGENT },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      const body = await res.text();
+      return { status: res.status, body };
+    } catch {
+      return { status: 0, body: "" };
+    }
   };
 }
 
