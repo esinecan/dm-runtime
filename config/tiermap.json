@@ -1,0 +1,4 @@
+{
+  "stub_echo": { "tier": 0, "strategy": "passthrough" },
+  "stub_add": { "tier": 0, "strategy": "passthrough" }
+}

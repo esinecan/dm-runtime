@@ -1,0 +1,8 @@
+[
+  {
+    "ns": "stub",
+    "command": "node",
+    "args": ["dist/fixtures/stub-server.js"],
+    "env": { "STUB_COUNTER_FILE": ".cache/stub-counter.txt" }
+  }
+]
