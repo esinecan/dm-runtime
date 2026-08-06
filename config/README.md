@@ -95,6 +95,17 @@ real endpoint at review.
 }
 ```
 
+## P3 retrocast files
+
+- `pilot-downstreams.json` / `pilot-tiermap.json` — the config the P3 runner copies
+  into each run's temp `DM_CONFIG_DIR` by default: an empty downstream list plus a
+  tiermap mapping only the two native `dm_` tools (native-tools-only, no downstream
+  mounted — that's what the pilot exercises). A `retrocast.example.json` run config can
+  override the pair via `downstreams_file`/`tiermap_file`.
+- `retrocast.example.json` — example runner config (`dates`, `player_model`,
+  `instruments`, `horizon_days`, `player_timeout_min`, `out_dir`). See the README
+  "Running a retrocast" section for the full runner/scorer walkthrough.
+
 ## Leak discipline (operator invariants)
 
 - `DM_ASOF` is the only source of T. Never put a literal date in a tiermap value

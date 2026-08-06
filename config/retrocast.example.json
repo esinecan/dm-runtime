@@ -1,0 +1,8 @@
+{
+  "dates": ["2026-06-02", "2026-06-16"],
+  "player_model": "haiku",
+  "instruments": ["AAPL", "MSFT", "NVDA"],
+  "horizon_days": 5,
+  "player_timeout_min": 10,
+  "out_dir": "runs"
+}
