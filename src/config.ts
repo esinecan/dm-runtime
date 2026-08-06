@@ -1,0 +1,167 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** One downstream MCP server to mount. Its tools are re-exposed as `<ns>_<tool>`. */
+export interface DownstreamEntry {
+  /** Short namespace prefix used to compose exposed tool names. */
+  ns: string;
+  /** Executable to spawn, e.g. "node". */
+  command: string;
+  /** Args for the executable, e.g. ["dist/fixtures/stub-server.js"]. */
+  args?: string[];
+  /** Extra env for the spawned process (merged over the inherited safe set). */
+  env?: Record<string, string>;
+}
+
+/** Per-tool tier classification. Only `passthrough`/`deny` execute in P1. */
+export interface TierEntry {
+  tier: Tier;
+  strategy: Strategy;
+  params?: Record<string, unknown>;
+}
+
+export type Tier = 0 | "1a" | "1b" | 2;
+export type Strategy = "passthrough" | "requery" | "resource" | "deny";
+
+/** Map of exposed (namespaced) tool name to its tier entry. */
+export type TierMap = Record<string, TierEntry>;
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
+  }
+}
+
+const TIERS: readonly Tier[] = [0, "1a", "1b", 2];
+const STRATEGIES: readonly Strategy[] = ["passthrough", "requery", "resource", "deny"];
+const NS_RE = /^[A-Za-z][A-Za-z0-9]*$/;
+const TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+/** Load and validate config/downstreams.json from `configDir`. */
+export function loadDownstreams(configDir: string): DownstreamEntry[] {
+  const raw = readJson(join(configDir, "downstreams.json"));
+  return validateDownstreams(raw);
+}
+
+/** Load and validate config/tiermap.json from `configDir`. */
+export function loadTiermap(configDir: string): TierMap {
+  const raw = readJson(join(configDir, "tiermap.json"));
+  return validateTiermap(raw);
+}
+
+function readJson(path: string): unknown {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    throw new ConfigError(`cannot read ${path}: ${(err as Error).message}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new ConfigError(`invalid JSON in ${path}: ${(err as Error).message}`);
+  }
+}
+
+export function validateDownstreams(raw: unknown): DownstreamEntry[] {
+  if (!Array.isArray(raw)) {
+    throw new ConfigError("downstreams.json must be an array");
+  }
+  const seen = new Set<string>();
+  const out: DownstreamEntry[] = [];
+  raw.forEach((entry, i) => {
+    const where = `downstreams[${i}]`;
+    if (!isPlainObject(entry)) {
+      throw new ConfigError(`${where} must be an object`);
+    }
+    const ns = entry["ns"];
+    if (typeof ns !== "string" || !NS_RE.test(ns)) {
+      throw new ConfigError(`${where}.ns must match ${NS_RE.source} (got ${fmt(ns)})`);
+    }
+    if (seen.has(ns)) {
+      throw new ConfigError(`${where}.ns duplicate namespace "${ns}"`);
+    }
+    seen.add(ns);
+    const command = entry["command"];
+    if (typeof command !== "string" || command.length === 0) {
+      throw new ConfigError(`${where}.command must be a non-empty string (got ${fmt(command)})`);
+    }
+    const args = entry["args"];
+    if (args !== undefined) {
+      if (!Array.isArray(args) || args.some((a) => typeof a !== "string")) {
+        throw new ConfigError(`${where}.args must be an array of strings`);
+      }
+    }
+    const env = entry["env"];
+    if (env !== undefined) {
+      if (!isStringRecord(env)) {
+        throw new ConfigError(`${where}.env must be an object of string -> string`);
+      }
+    }
+    out.push({
+      ns,
+      command,
+      args: args !== undefined ? (args as string[]) : undefined,
+      env: env !== undefined ? (env as Record<string, string>) : undefined,
+    });
+  });
+  return out;
+}
+
+export function validateTiermap(raw: unknown): TierMap {
+  if (!isPlainObject(raw)) {
+    throw new ConfigError("tiermap.json must be an object");
+  }
+  const out: TierMap = {};
+  for (const [toolName, value] of Object.entries(raw)) {
+    if (!TOOL_NAME_RE.test(toolName)) {
+      throw new ConfigError(
+        `tiermap key ${fmt(toolName)} must match ${TOOL_NAME_RE.source}`,
+      );
+    }
+    if (!isPlainObject(value)) {
+      throw new ConfigError(`tiermap["${toolName}"] must be an object`);
+    }
+    const tier = value["tier"];
+    if (!TIERS.includes(tier as Tier)) {
+      throw new ConfigError(
+        `tiermap["${toolName}"].tier must be one of ${TIERS.map(String).join(", ")} (got ${fmt(tier)})`,
+      );
+    }
+    const strategy = value["strategy"];
+    if (!STRATEGIES.includes(strategy as Strategy)) {
+      throw new ConfigError(
+        `tiermap["${toolName}"].strategy must be one of ${STRATEGIES.join(", ")} (got ${fmt(strategy)})`,
+      );
+    }
+    const params = value["params"];
+    if (params !== undefined && !isPlainObject(params)) {
+      throw new ConfigError(`tiermap["${toolName}"].params must be an object if present`);
+    }
+    out[toolName] = {
+      tier: tier as Tier,
+      strategy: strategy as Strategy,
+      params: params !== undefined ? (params as Record<string, unknown>) : undefined,
+    };
+  }
+  return out;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isStringRecord(v: unknown): v is Record<string, string> {
+  if (!isPlainObject(v)) {
+    return false;
+  }
+  return Object.values(v).every((v) => typeof v === "string");
+}
+
+function fmt(v: unknown): string {
+  if (typeof v === "string") {
+    return JSON.stringify(v);
+  }
+  return String(v);
+}
