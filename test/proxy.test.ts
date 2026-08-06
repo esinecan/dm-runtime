@@ -287,13 +287,14 @@ describe("dm-runtime P2 proxy", () => {
       dm_market_daily: { tier: "1a", strategy: "native" },
     });
     const { client } = await connectProxy(env, "2026-06-02", { DM_NATIVE_HTTP: "mock" });
-    // Player calls stub_echo; it is rerouted to dm_market_daily(ticker="AAA").
+    // Player calls stub_echo; it is rerouted to dm_market_daily(ticker="aaa").
     const res = await client.callTool({
       name: "stub_echo",
       arguments: { message: "aaa" },
     });
     const payload = JSON.parse(resultText(res as unknown as ToolCallOut));
-    expect(payload.ticker).toBe("aaa");
+    // dm_market_daily normalizes tickers (trim + uppercase; Yahoo is uppercase-native).
+    expect(payload.ticker).toBe("AAA");
     expect(Array.isArray(payload.bars)).toBe(true);
     expect(payload.bars.length).toBeGreaterThan(0);
     // The stub downstream was never contacted.
