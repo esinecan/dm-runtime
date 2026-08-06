@@ -90,24 +90,81 @@ describe("extractText", () => {
   });
 });
 
-describe("MarketDaily (mocked HTTP)", () => {
-  function csv(rows: Array<[string, number, number, number, number, number]>): string {
-    const body = ["Date,Open,High,Low,Close,Volume"];
-    for (const [d, o, h, l, c, v] of rows) {
-      body.push(`${d},${o},${h},${l},${c},${v}`);
-    }
-    return body.join("\n") + "\n";
+describe("MarketDaily (mocked HTTP, Yahoo v8 chart shape)", () => {
+  /** Build a `chart.result[0]` payload from epoch-second timestamps + OHLCV arrays. */
+  function yahooBody(
+    rows: Array<[number, number, number, number, number, number]>,
+    metaOverrides: Record<string, unknown> = {},
+  ): string {
+    const timestamp = rows.map((r) => r[0]);
+    const open = rows.map((r) => r[1]);
+    const high = rows.map((r) => r[2]);
+    const low = rows.map((r) => r[3]);
+    const close = rows.map((r) => r[4]);
+    const volume = rows.map((r) => r[5]);
+    return JSON.stringify({
+      chart: {
+        result: [
+          {
+            meta: { currency: "USD", symbol: "AAA", regularMarketTime: 1893456000, ...metaOverrides },
+            timestamp,
+            indicators: { quote: [{ open, high, low, close, volume }] },
+          },
+        ],
+        error: null,
+      },
+    });
   }
+
+  /** Epoch seconds at a fixed intraday time on a UTC calendar date. */
+  function ts(y: number, m: number, d: number): number {
+    return Math.floor(Date.UTC(y, m - 1, d, 15, 30, 0) / 1000);
+  }
+
+  it("requests the Yahoo v8 chart endpoint with period1/period2 bounded around T", async () => {
+    const fetcher = vi.fn<Fetcher>(async () => ({
+      status: 200,
+      body: yahooBody([[ts(2026, 5, 28), 1, 2, 0, 1, 10]]),
+    }));
+    const tool = new MarketDaily(fetcher);
+    await tool.execute({ ticker: "aapl" }, { asof: ASOF });
+    const calledUrl = fetcher.mock.calls[0]?.[0] ?? "";
+    expect(calledUrl).toMatch(
+      /^https:\/\/query1\.finance\.yahoo\.com\/v8\/finance\/chart\/AAPL\?period1=\d+&period2=\d+&interval=1d$/,
+    );
+    const m = /period1=(\d+)&period2=(\d+)/.exec(calledUrl);
+    expect(m).not.toBeNull();
+    const period1 = Number(m?.[1]);
+    const period2 = Number(m?.[2]);
+    const asofStart = Math.floor(Date.UTC(2026, 5, 2) / 1000); // ASOF = 2026-06-02
+    // period2 = end of DM_ASOF day.
+    expect(period2).toBe(asofStart + 86399);
+    // period1 = T minus ~2x the default lookback_days (90) calendar days.
+    expect(period1).toBe(asofStart - 2 * 90 * 86400);
+  });
+
+  it("normalizes ticker (trim + uppercase) in both the request and the result", async () => {
+    const fetcher = vi.fn<Fetcher>(async () => ({
+      status: 200,
+      body: yahooBody([[ts(2026, 5, 28), 1, 2, 0, 1, 10]]),
+    }));
+    const tool = new MarketDaily(fetcher);
+    const res = await tool.execute({ ticker: "  aapl  " }, { asof: ASOF });
+    const calledUrl = fetcher.mock.calls[0]?.[0] ?? "";
+    expect(calledUrl).toContain("/chart/AAPL?");
+    const payload = JSON.parse(resultText(res));
+    expect(payload.ticker).toBe("AAPL");
+  });
 
   it("drops rows after T and returns the last lookback_days bars", async () => {
     const fetcher = vi.fn<Fetcher>(async () => ({
       status: 200,
-      body: csv([
-        ["2026-05-28", 1, 2, 0, 1, 10],
-        ["2026-05-29", 1, 2, 0, 1, 11],
-        ["2026-06-02", 1, 2, 0, 1, 12], // boundary <= T, kept
-        ["2026-06-03", 1, 2, 0, 1, 13], // after T, dropped
-        ["2026-08-01", 1, 2, 0, 1, 99], // after T, dropped
+      body: yahooBody([
+        [ts(2026, 5, 28), 1, 2, 0, 1, 10],
+        [ts(2026, 5, 29), 1, 2, 0, 1, 11],
+        [ts(2026, 6, 2), 1, 2, 0, 1, 12], // boundary <= T, kept
+        [ts(2026, 6, 3), 1, 2, 0, 1, 13], // after T, dropped
+        [ts(2026, 8, 1), 1, 2, 0, 1, 99], // after T, dropped
       ]),
     }));
     const tool = new MarketDaily(fetcher);
@@ -120,12 +177,11 @@ describe("MarketDaily (mocked HTTP)", () => {
   });
 
   it("honours lookback_days", async () => {
-    const rows: Array<[string, number, number, number, number, number]> = [];
+    const rows: Array<[number, number, number, number, number, number]> = [];
     for (let i = 1; i <= 10; i++) {
-      const d = `2026-05-${String(i).padStart(2, "0")}`;
-      rows.push([d, 1, 2, 0, 1, i]);
+      rows.push([ts(2026, 5, i), 1, 2, 0, 1, i]);
     }
-    const fetcher = vi.fn<Fetcher>(async () => ({ status: 200, body: csv(rows) }));
+    const fetcher = vi.fn<Fetcher>(async () => ({ status: 200, body: yahooBody(rows) }));
     const tool = new MarketDaily(fetcher);
     const res = await tool.execute({ ticker: "AAA", lookback_days: 3 }, { asof: ASOF });
     const payload = JSON.parse(resultText(res));
@@ -133,13 +189,78 @@ describe("MarketDaily (mocked HTTP)", () => {
     expect(payload.bars[2].date).toBe("2026-05-10");
   });
 
-  it("fails period-authentically for an unknown symbol (empty CSV)", async () => {
-    const fetcher = vi.fn<Fetcher>(async () => ({ status: 200, body: "" }));
+  it("skips bars with null OHLCV entries (non-trading gaps)", async () => {
+    const body = JSON.stringify({
+      chart: {
+        result: [
+          {
+            meta: { currency: "USD", symbol: "AAA" },
+            timestamp: [ts(2026, 5, 28), ts(2026, 5, 29)],
+            indicators: {
+              quote: [
+                {
+                  open: [1, null],
+                  high: [2, null],
+                  low: [0, null],
+                  close: [1, null],
+                  volume: [10, null],
+                },
+              ],
+            },
+          },
+        ],
+        error: null,
+      },
+    });
+    const fetcher = vi.fn<Fetcher>(async () => ({ status: 200, body }));
+    const tool = new MarketDaily(fetcher);
+    const res = await tool.execute({ ticker: "AAA" }, { asof: ASOF });
+    const payload = JSON.parse(resultText(res));
+    expect(payload.bars.length).toBe(1);
+    expect(payload.bars[0].date).toBe("2026-05-28");
+  });
+
+  it("fails period-authentically for an unknown symbol (non-200 / chart.result null)", async () => {
+    const fetcher = vi.fn<Fetcher>(async () => ({
+      status: 404,
+      body: JSON.stringify({
+        chart: { result: null, error: { code: "Not Found", description: "No data found" } },
+      }),
+    }));
     const tool = new MarketDaily(fetcher);
     const res = await tool.execute({ ticker: "NOPE" }, { asof: ASOF });
     expect(res.isError).toBe(true);
     const text = resultText(res).toLowerCase();
     expect(text).toContain("no data for symbol");
     expect(text).not.toMatch(/archive|snapshot|retrocast|cutoff|asof/);
+  });
+
+  it("fails period-authentically on malformed JSON", async () => {
+    const fetcher = vi.fn<Fetcher>(async () => ({ status: 200, body: "not json{{{" }));
+    const tool = new MarketDaily(fetcher);
+    const res = await tool.execute({ ticker: "AAA" }, { asof: ASOF });
+    expect(res.isError).toBe(true);
+    const text = resultText(res).toLowerCase();
+    expect(text).toContain("no data for symbol");
+  });
+
+  it("CRITICAL: never reads or forwards the response meta object (present-day price leak)", async () => {
+    const fetcher = vi.fn<Fetcher>(async () => ({
+      status: 200,
+      body: yahooBody(
+        [
+          [ts(2026, 5, 28), 1, 2, 0, 1, 10],
+          [ts(2026, 6, 1), 1, 2, 0, 1, 11],
+        ],
+        { regularMarketPrice: 999.99, regularMarketTime: 1893456000 },
+      ),
+    }));
+    const tool = new MarketDaily(fetcher);
+    const res = await tool.execute({ ticker: "AAA" }, { asof: ASOF });
+    expect(res.isError).toBeFalsy();
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain("999.99");
+    expect(serialized).not.toMatch(/regularMarketPrice/);
+    expect(serialized).not.toMatch(/regularMarketTime/);
   });
 });
