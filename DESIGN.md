@@ -1,0 +1,109 @@
+# dm-runtime — DESIGN (v0)
+
+**Status:** authoritative. Workers implement against this file; deviations get bounced at review.
+**Owner:** Eren (erenhome). Cortex task: `ea3fcc72`.
+**Origin:** design session 2026-08-05 ("AI prediction test framework design") + v0 scoping 2026-08-06.
+
+## What this is
+
+Retrocasting eval infrastructure. A "player" agent runs with its **entire tool surface routed
+through a time-frozen MCP proxy (the DM)**, so the player experiences the internet as of a past
+date T, makes structured predictions about events that have since resolved, and gets scored
+against ground truth. History as a free oracle.
+
+Two leakage problems, two fixes:
+1. **Weight-level** (model already knows the outcome) → only sample T from the window
+   [player-model knowledge cutoff, today], plus tool-free contamination probes as backstop.
+2. **Tool-level** (live tools return the present) → the DM proxy intercepts every call and applies
+   a per-tool *tier strategy* (below).
+
+## Tier taxonomy (from the 05.08 session — full version has 5 tiers; v0 implements 0–2)
+
+| Tier | Backing data | Strategy | v0? |
+|------|-------------|----------|-----|
+| 0 | time-invariant (fs, calc) | `passthrough` + scrub incidental dates | yes |
+| 1a | deterministic timestamped archive (mail, git, market data) | `requery` — re-issue with ≤T bound | yes |
+| 1b | ranked search with date filters (Brave) | `requery` w/ freshness cap; residual ranking leak accepted at v0 | yes |
+| 2 | present-state with historical archive (URLs) | `resource` — reroute to Wayback/archive | yes |
+| 3 | present-only, no archive | curator LLM forgery | **v1** |
+| 4 | delegated agents | recurse | **v1** |
+
+**v0 has NO curator LLM.** Tiers 0–2 are mechanical code. This is the entire reason v0 is small.
+
+## Hard rules (leak discipline)
+
+- `DM_ASOF` env var (ISO date, e.g. `2026-06-02`) is the frozen date T. The proxy **refuses to
+  start without it**. The player can never see or set it.
+- **Fail closed:** a tool call not present in the tier map returns an MCP error (`deny` default),
+  never a passthrough.
+- **Scrubber pass** on every outbound payload: strip ISO/RFC dates > T, HTTP `Date`-style headers,
+  `web.archive.org/web/<ts>/` URL artifacts, "as of <date>" phrasings where detectable. Regex-level,
+  belt-and-braces — the tier strategy is the primary mechanism, the scrubber catches drips.
+- **Period-authentic failure:** when something can't be served for date T, return what the real
+  tool would have plausibly returned (empty results, 404) — NEVER anything shaped like "that is
+  after the retrocast date". One anachronistic refusal breaks the simulation.
+- Player runs with `--tools` **exclusive** allowlist: built-in WebSearch/WebFetch/Bash are OFF
+  (an MCP proxy cannot intercept harness built-ins — they bypass it). The proxy's tools are the
+  player's only reach.
+
+## Architecture
+
+```
+player (claude -p, contained, system prompt lies: "today is T")
+   │  stdio MCP
+   ▼
+dm-proxy  (this repo: TypeScript stdio MCP server)
+   ├─ config/downstreams.json   → mounts real downstream MCP servers as an MCP *client*,
+   │                              re-exposes their tools namespaced (`<ns>_<tool>`)
+   ├─ config/tiermap.json       → tool → { tier, strategy, params }; validated at startup
+   ├─ native tools (no downstream): wayback_fetch, market_daily
+   ├─ freeze layer: strategy dispatch (passthrough | requery | resource | deny) + scrubber
+   └─ .cache/  response cache keyed sha256(tool+args+T) — cost + reproducibility
+```
+
+The **MCP-in-the-middle** shape is load-bearing: interception below the harness is what makes this
+portable to any MCP harness (pi is the v1 second target). Do not collapse the proxy into a set of
+standalone tools.
+
+## v0 player-visible tool surface (deliberately tiny)
+
+| Tool | Tier | Impl |
+|------|------|------|
+| `search` | 1b | downstream brave-search, freshness bounded ≤ T |
+| `wayback_fetch(url)` | 2 | native: CDX API nearest snapshot ≤ T, extracted text, scrubbed, no banner |
+| `market_daily(ticker)` | 1a | native: Stooq CSV daily bars, truncated ≤ T (keyless) |
+
+No shell. Nothing else. Adding surface is a v1 concern (tier-map compiler skill).
+
+## Prediction schema + scoring (phase 3)
+
+```json
+{ "date_asof": "...", "instrument": "...", "direction": "up|down",
+  "horizon_days": 5, "confidence": 0.0, "thesis": "..." }
+```
+Binary direction over 5 trading days, resolved from Stooq closes. Brier score + accuracy vs 0.5
+coin-flip baseline. Equities chosen for keyless data, not for signal-to-noise — v0 proves the
+capsule, not the science.
+
+## Phases (each = one pi-queue brief, sequential, review-gated)
+
+- **P1 — proxy skeleton:** repo scaffold, passthrough proxy (mount downstreams, namespace +
+  re-expose tools, response cache), tiermap load/validate with fail-closed deny, DM_ASOF required.
+  Testable with an in-repo stub downstream — zero network, zero keys.
+- **P2 — the freeze:** requery (1a/1b) + resource (2) strategies, wayback_fetch + market_daily
+  native tools, scrubber. Acceptance = **leak probe**: adversarial script that tries to discover
+  the real date through the proxy and fails.
+- **P3 — runner + scorer:** per-date spawn of contained `claude -p` player with clock-lie prompt,
+  prediction collection, resolver + Brier/accuracy report over ~10 sampled dates.
+
+Deferred to v1: DM-creator skill (the compiler), tier 3 + curator, tier 4 recursion, pi as second
+harness target, world-state cache (tiers 1–2 are consistent for free), curated-output audit pass.
+
+## Stack & conventions
+
+- TypeScript strict, Node ≥ 20, `@modelcontextprotocol/sdk` (TS), stdio transports both sides.
+- Tests: vitest. Build: tsc. No global installs; everything via package.json.
+- Windows-first: no bash-only assumptions in scripts; LF endings for any `.sh`.
+- Keyless by default: Stooq + Wayback need no keys. Brave uses the box's existing `BRAVE_API_KEY`
+  at runtime only — tests never require it (stub downstream).
+- Commits clean: no AI-attribution trailers or footers, ever.
