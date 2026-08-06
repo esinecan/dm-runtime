@@ -1,12 +1,25 @@
 import type { Fetcher, FetchResponse } from "./types.js";
 
 /**
- * Real HTTP fetcher over the global `fetch` (Node >= 18). Follows redirects, reads
- * the body as UTF-8 text. Used by the production proxy.
+ * Browser User-Agent sent on every native HTTP request. Yahoo's v8 chart API (and
+ * Wayback) are verified working keyless with a browser UA; some keyless endpoints
+ * reject or challenge non-browser clients, so this is applied unconditionally.
+ */
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+  "Chrome/124.0.0.0 Safari/537.36";
+
+/**
+ * Real HTTP fetcher over the global `fetch` (Node >= 18). Follows redirects, sends a
+ * browser User-Agent header, reads the body as UTF-8 text. Used by the production
+ * proxy.
  */
 export function realFetcher(): Fetcher {
   return async (url: string): Promise<FetchResponse> => {
-    const res = await fetch(url, { redirect: "follow" });
+    const res = await fetch(url, {
+      redirect: "follow",
+      headers: { "User-Agent": BROWSER_USER_AGENT },
+    });
     const body = await res.text();
     return { status: res.status, body };
   };
@@ -31,7 +44,7 @@ export function createFetcher(env: NodeJS.ProcessEnv = process.env): Fetcher {
  *
  * Recognised probes (so the leak probe can exercise failure paths offline too):
  *  - wayback url containing "no.snapshot" or "unreachable"  -> empty CDX (no snapshot)
- *  - stooq ticker "NOPE"                                     -> empty body (no data)
+ *  - yahoo chart ticker "NOPE"                               -> 404 (no data)
  *
  * When `DM_LEAK_PROBE_BREAK` is set, the served payloads contain a deliberately
  * post-T date and an archive.org wrapper — so the leak probe can demonstrate that,
@@ -81,20 +94,52 @@ export function mockFetcher(env: NodeJS.ProcessEnv = process.env): Fetcher {
       };
     }
 
-    // Stooq daily CSV.
-    if (lower.includes("stooq.com/q/d/l/")) {
-      const ticker = stooqTicker(url);
+    // Yahoo Finance v8 chart API.
+    if (lower.includes("query1.finance.yahoo.com/v8/finance/chart/")) {
+      const ticker = yahooTicker(url);
       if (ticker === "NOPE") {
-        return { status: 200, body: "" };
+        return {
+          status: 404,
+          body: JSON.stringify({
+            chart: {
+              result: null,
+              error: { code: "Not Found", description: "No data found, symbol may be delisted" },
+            },
+          }),
+        };
       }
-      const rows = [
-        "Date,Open,High,Low,Close,Volume",
-        "2024-01-02,100.0,101.5,99.5,101.0,1000",
-        "2024-01-03,101.0,102.5,100.5,102.0,1100",
-        "2024-01-04,102.0,103.0,101.5,102.5,900",
-        "2024-01-05,102.5,104.0,102.0,103.5,1200",
-      ];
-      return { status: 200, body: rows.join("\n") + "\n" };
+      const dayTs = (y: number, mo: number, d: number): number =>
+        Math.floor(Date.UTC(y, mo - 1, d, 15, 30, 0) / 1000);
+      const timestamps = [dayTs(2024, 1, 2), dayTs(2024, 1, 3), dayTs(2024, 1, 4), dayTs(2024, 1, 5)];
+      const payload = {
+        chart: {
+          result: [
+            {
+              // Deliberately realistic: production code must never read this object.
+              meta: {
+                currency: "USD",
+                symbol: ticker,
+                regularMarketPrice: 246.81,
+                regularMarketTime: Math.floor(Date.now() / 1000),
+              },
+              timestamp: timestamps,
+              indicators: {
+                quote: [
+                  {
+                    open: [100.0, 101.0, 102.0, 102.5],
+                    high: [101.5, 102.5, 103.0, 104.0],
+                    low: [99.5, 100.5, 101.5, 102.0],
+                    close: [101.0, 102.0, 102.5, 103.5],
+                    volume: [1000, 1100, 900, 1200],
+                  },
+                ],
+              },
+            },
+          ],
+          error: null,
+        },
+      };
+      return { status: 200, body: JSON.stringify(payload) };
     }
 
     return { status: 404, body: "" };
@@ -109,8 +154,8 @@ function decodeTarget(cdxUrl: string): string {
   return decodeURIComponent(cdxUrl.slice(idx + 4).split("&")[0] ?? "");
 }
 
-function stooqTicker(url: string): string {
-  const m = /[?&]s=([^&]+)/i.exec(url);
+function yahooTicker(url: string): string {
+  const m = /\/v8\/finance\/chart\/([^/?]+)/i.exec(url);
   if (m === null || m[1] === undefined) {
     return "";
   }
