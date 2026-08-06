@@ -17,6 +17,18 @@ Two leakage problems, two fixes:
 2. **Tool-level** (live tools return the present) → the DM proxy intercepts every call and applies
    a per-tool *tier strategy* (below).
 
+**Third category, discovered empirically in the v0 pilot (06.08.2026): harness-ambient leakage.**
+The player harness itself injects present-day context below the prompt layer — claude CLI 2.1.150
+puts the REAL current date (plus cwd/git ambient) into a system-reminder regardless of
+`--system-prompt`/`--append-system-prompt`/`--setting-sources`. The MCP proxy cannot reach this
+layer. Observed live: the haiku player noticed the contradiction in its thinking and *chose* to
+follow the prompt's date; no tool-level or output leak resulted, but the "player never learns it's
+a simulation" premise is not airtight on this harness. v0 stance: ACCEPTED + documented (see README
+"Known limitation") — comparative evals survive since both arms share the tell. v1 options:
+(a) `--bare` players (skips ambient injection; requires API-key auth, this box is OAuth-only),
+(b) pi as the player harness (its system prompt is fully ours), (c) player cwd isolation is already
+mandatory (repo-cwd ambient git context leaked framing words in early pilot runs).
+
 ## Tier taxonomy (from the 05.08 session — full version has 5 tiers; v0 implements 0–2)
 
 | Tier | Backing data | Strategy | v0? |
