@@ -1,4 +1,6 @@
 {
   "stub_echo": { "tier": 0, "strategy": "passthrough" },
-  "stub_add": { "tier": 0, "strategy": "passthrough" }
+  "stub_add": { "tier": 0, "strategy": "passthrough" },
+  "dm_wayback_fetch": { "tier": 2, "strategy": "native" },
+  "dm_market_daily": { "tier": "1a", "strategy": "native" }
 }
