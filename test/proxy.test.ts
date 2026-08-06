@@ -65,7 +65,7 @@ interface ProxyHandle {
 }
 
 /** Spawn the proxy as an MCP server and connect a client to it over stdio. */
-function connectProxy(env: Env, asof: string): Promise<ProxyHandle> {
+function connectProxy(env: Env, asof: string, extraEnv: Record<string, string> = {}): Promise<ProxyHandle> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [PROXY_BIN],
@@ -74,6 +74,7 @@ function connectProxy(env: Env, asof: string): Promise<ProxyHandle> {
       DM_ASOF: asof,
       DM_CONFIG_DIR: env.configDir,
       DM_CACHE_DIR: env.cacheDir,
+      ...extraEnv,
     },
   });
   const client = new Client({ name: "dm-runtime-test", version: "0.1.0" }, { capabilities: {} });
@@ -131,7 +132,7 @@ function runProxyRaw(
   });
 }
 
-describe("dm-runtime P1 proxy", () => {
+describe("dm-runtime P2 proxy", () => {
   beforeEach(() => {
     if (!existsSync(PROXY_BIN) || !existsSync(STUB_BIN)) {
       throw new Error("dist/ not built — run `npm run build` before tests");
@@ -160,7 +161,7 @@ describe("dm-runtime P1 proxy", () => {
     const { client } = await connectProxy(env, "2026-06-02");
     const listed = await client.listTools();
     const names = listed.tools.map((t) => t.name).sort();
-    expect(names).toEqual(["stub_add", "stub_echo"]);
+    expect(names).toEqual(["dm_market_daily", "dm_wayback_fetch", "stub_add", "stub_echo"]);
     const echo = listed.tools.find((t) => t.name === "stub_echo");
     expect(echo?.description).toContain("Echo");
     expect(echo?.inputSchema.type).toBe("object");
@@ -240,18 +241,153 @@ describe("dm-runtime P1 proxy", () => {
     expect(readCounter(env)).toBe(0);
   });
 
-  it("treats requery/resource as deny in P1 (parses, does not implement)", async () => {
+  it("requery overrides player-supplied args (and substitutes {asof}) before forwarding", async () => {
     const env = makeEnv();
     writeTiermap(env, {
-      stub_echo: { tier: "1b", strategy: "requery", params: {} },
-      stub_add: { tier: 2, strategy: "resource", params: {} },
+      stub_echo: {
+        tier: "1b",
+        strategy: "requery",
+        params: { set: { message: "OVERRIDDEN-{asof}" } },
+      },
     });
     const { client } = await connectProxy(env, "2026-06-02");
-    const echo = await client.callTool({ name: "stub_echo", arguments: { message: "x" } });
-    expect((echo as unknown as ToolCallOut).isError).toBe(true);
-    const add = await client.callTool({ name: "stub_add", arguments: { a: 1, b: 1 } });
-    expect((add as unknown as ToolCallOut).isError).toBe(true);
+    // Player tries to supply its own message; it must be overwritten.
+    const echo = await client.callTool({
+      name: "stub_echo",
+      arguments: { message: "player-value" },
+    });
+    expect(resultText(echo as unknown as ToolCallOut)).toBe("OVERRIDDEN-2026-06-02");
+    // The downstream WAS reached (requery forwards, it does not deny).
+    expect(readCounter(env)).toBe(1);
+  });
+
+  it("requery also injects args the player did not supply", async () => {
+    const env = makeEnv();
+    writeTiermap(env, {
+      stub_add: {
+        tier: "1a",
+        strategy: "requery",
+        params: { set: { b: "5" } },
+      },
+    });
+    const { client } = await connectProxy(env, "2026-06-02");
+    // Player supplies a; b is injected. add(7, 5) = 12.
+    const res = await client.callTool({ name: "stub_add", arguments: { a: 7 } });
+    expect(resultText(res as unknown as ToolCallOut)).toBe("12");
+  });
+
+  it("resource reroutes a downstream tool to a native tool via argMap (downstream untouched)", async () => {
+    const env = makeEnv();
+    writeTiermap(env, {
+      stub_echo: {
+        tier: 2,
+        strategy: "resource",
+        params: { nativeTool: "dm_market_daily", argMap: { message: "ticker" } },
+      },
+      dm_market_daily: { tier: "1a", strategy: "native" },
+    });
+    const { client } = await connectProxy(env, "2026-06-02", { DM_NATIVE_HTTP: "mock" });
+    // Player calls stub_echo; it is rerouted to dm_market_daily(ticker="AAA").
+    const res = await client.callTool({
+      name: "stub_echo",
+      arguments: { message: "aaa" },
+    });
+    const payload = JSON.parse(resultText(res as unknown as ToolCallOut));
+    expect(payload.ticker).toBe("aaa");
+    expect(Array.isArray(payload.bars)).toBe(true);
+    expect(payload.bars.length).toBeGreaterThan(0);
+    // The stub downstream was never contacted.
     expect(readCounter(env)).toBe(0);
+  });
+
+  it("exposes and calls native dm tools in mock/offline mode", async () => {
+    const env = makeEnv();
+    writeTiermap(env, {
+      dm_wayback_fetch: { tier: 2, strategy: "native" },
+      dm_market_daily: { tier: "1a", strategy: "native" },
+    });
+    const { client } = await connectProxy(env, "2026-06-02", { DM_NATIVE_HTTP: "mock" });
+    const listed = await client.listTools();
+    const names = listed.tools.map((t) => t.name);
+    expect(names).toContain("dm_wayback_fetch");
+    expect(names).toContain("dm_market_daily");
+
+    const wb = await client.callTool({
+      name: "dm_wayback_fetch",
+      arguments: { url: "https://example.com/" },
+    });
+    const wbText = resultText(wb as unknown as ToolCallOut);
+    const wbPayload = JSON.parse(wbText);
+    expect(wbPayload.url).toBe("https://example.com/");
+    expect(typeof wbPayload.text).toBe("string");
+    // No archive leak in the player-visible result.
+    expect(wbText).not.toMatch(/archive\.org|snapshot|web\.archive/i);
+
+    const md = await client.callTool({
+      name: "dm_market_daily",
+      arguments: { ticker: "aaa" },
+    });
+    const mdPayload = JSON.parse(resultText(md as unknown as ToolCallOut));
+    expect(mdPayload.bars.length).toBeGreaterThan(0);
+  });
+
+  it("fail-closes a native tool exposed but absent from the tiermap", async () => {
+    const env = makeEnv();
+    // dm_market_daily is exposed (native) but unmapped.
+    writeTiermap(env, { dm_wayback_fetch: { tier: 2, strategy: "native" } });
+    const { client } = await connectProxy(env, "2026-06-02", { DM_NATIVE_HTTP: "mock" });
+    const res = await client.callTool({
+      name: "dm_market_daily",
+      arguments: { ticker: "aaa" },
+    });
+    expect((res as unknown as ToolCallOut).isError).toBe(true);
+    expect(resultText(res as unknown as ToolCallOut)).toMatch(/no tiermap entry|fail-closed/);
+  });
+
+  it("scrubs outbound results BEFORE caching so the cached file holds no post-T date", async () => {
+    const env = makeEnv();
+    writeTiermap(env, { stub_echo: { tier: 0, strategy: "passthrough" } });
+    const { client } = await connectProxy(env, "2026-06-02");
+    await client.callTool({
+      name: "stub_echo",
+      arguments: { message: "news dated 2026-08-01 broke" },
+    });
+    const cacheFiles = readdirSync(env.cacheDir).filter((f) => f.endsWith(".json"));
+    expect(cacheFiles.length).toBe(1);
+    const cached = JSON.parse(readFileSync(join(env.cacheDir, cacheFiles[0]!), "utf8"));
+    const cachedText = cached.content?.[0]?.text ?? "";
+    expect(cachedText).not.toContain("2026-08-01");
+    expect(cachedText).toContain("[…]");
+  });
+
+  it("exits nonzero when a resource tiermap entry lacks nativeTool, naming the key", async () => {
+    const env = makeEnv();
+    writeTiermap(env, {
+      stub_echo: { tier: 2, strategy: "resource", params: { argMap: { message: "ticker" } } },
+    });
+    const { code, stderr } = await runProxyRaw({
+      DM_ASOF: "2026-06-02",
+      DM_CONFIG_DIR: env.configDir,
+      DM_CACHE_DIR: env.cacheDir,
+    });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("stub_echo");
+    expect(stderr).toMatch(/nativeTool/i);
+  });
+
+  it("exits nonzero when a requery tiermap entry has a non-string set value, naming the key", async () => {
+    const env = makeEnv();
+    writeTiermap(env, {
+      stub_echo: { tier: "1b", strategy: "requery", params: { set: { message: 42 } } },
+    });
+    const { code, stderr } = await runProxyRaw({
+      DM_ASOF: "2026-06-02",
+      DM_CONFIG_DIR: env.configDir,
+      DM_CACHE_DIR: env.cacheDir,
+    });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("stub_echo");
+    expect(stderr).toMatch(/set/i);
   });
 
   it("exits nonzero when DM_ASOF is missing", async () => {
