@@ -71,7 +71,7 @@ standalone tools.
 |------|------|------|
 | `search` | 1b | downstream brave-search, freshness bounded ≤ T |
 | `wayback_fetch(url)` | 2 | native: CDX API nearest snapshot ≤ T, extracted text, scrubbed, no banner |
-| `market_daily(ticker)` | 1a | native: Stooq CSV daily bars, truncated ≤ T (keyless) |
+| `market_daily(ticker)` | 1a | native: Yahoo v8 chart API daily bars, truncated ≤ T (keyless, browser UA). Parse ONLY timestamp+quote arrays; the response `meta` object carries present-day price/time and must never be read or forwarded — prices are numbers, the scrubber cannot catch them. (Stooq was the original choice; dropped 06.08 — its CSV endpoint now sits behind a JS proof-of-work challenge for non-browser clients.) |
 
 No shell. Nothing else. Adding surface is a v1 concern (tier-map compiler skill).
 
@@ -81,8 +81,8 @@ No shell. Nothing else. Adding surface is a v1 concern (tier-map compiler skill)
 { "date_asof": "...", "instrument": "...", "direction": "up|down",
   "horizon_days": 5, "confidence": 0.0, "thesis": "..." }
 ```
-Binary direction over 5 trading days, resolved from Stooq closes. Brier score + accuracy vs 0.5
-coin-flip baseline. Equities chosen for keyless data, not for signal-to-noise — v0 proves the
+Binary direction over 5 trading days, resolved from Yahoo daily closes. Brier score + accuracy vs
+0.5 coin-flip baseline. Equities chosen for keyless data, not for signal-to-noise — v0 proves the
 capsule, not the science.
 
 ## Phases (each = one pi-queue brief, sequential, review-gated)
@@ -104,6 +104,6 @@ harness target, world-state cache (tiers 1–2 are consistent for free), curated
 - TypeScript strict, Node ≥ 20, `@modelcontextprotocol/sdk` (TS), stdio transports both sides.
 - Tests: vitest. Build: tsc. No global installs; everything via package.json.
 - Windows-first: no bash-only assumptions in scripts; LF endings for any `.sh`.
-- Keyless by default: Stooq + Wayback need no keys. Brave uses the box's existing `BRAVE_API_KEY`
+- Keyless by default: Yahoo chart API + Wayback need no keys. Brave uses the box's existing `BRAVE_API_KEY`
   at runtime only — tests never require it (stub downstream).
 - Commits clean: no AI-attribution trailers or footers, ever.
