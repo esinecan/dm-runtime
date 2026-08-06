@@ -17,7 +17,9 @@
     "test:run": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.fixtures.json --noEmit",
     "leak-probe": "node scripts/leak-probe.mjs",
-    "smoke:live": "node scripts/smoke-live.mjs"
+    "smoke:live": "node scripts/smoke-live.mjs",
+    "retrocast": "node scripts/run-retrocast.mjs",
+    "score": "node scripts/score-retrocast.mjs"
   },
   "engines": {
     "node": ">=20"
