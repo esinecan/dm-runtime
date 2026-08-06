@@ -3,6 +3,8 @@ import { DmProxy } from "./proxy.js";
 import { requireAsof } from "./asof.js";
 import { ConfigError, loadDownstreams, loadTiermap } from "./config.js";
 import { log } from "./log.js";
+import { createFetcher } from "./native/http.js";
+import { createNativeTools, NATIVE_NS } from "./native/index.js";
 
 /**
  * dm-runtime P1 entry point. Loads DM_ASOF + config, builds the proxy, serves MCP
@@ -29,8 +31,19 @@ async function main(): Promise<void> {
 
   warnUnmappedTools(downstreams, tiermap);
 
-  const proxy = new DmProxy({ asof, downstreams, tiermap, cacheDir });
+  const fetcher = createFetcher();
+  const nativeTools = createNativeTools(fetcher);
+  const scrubEnabled = !truthyEnv(process.env["DM_DISABLE_SCRUB"]);
+  if (!scrubEnabled) {
+    log("WARNING: DM_DISABLE_SCRUB is set — the outbound scrubber is OFF (debug only; the leak probe uses this)");
+  }
+
+  const proxy = new DmProxy({ asof, downstreams, tiermap, cacheDir, nativeTools, scrubEnabled });
   await proxy.start();
+}
+
+function truthyEnv(v: string | undefined): boolean {
+  return v !== undefined && v !== "" && v !== "0" && v.toLowerCase() !== "false";
 }
 
 function resolveConfigDir(): string {
@@ -47,9 +60,8 @@ function warnUnmappedTools(
   downstreams: { ns: string }[],
   tiermap: Record<string, unknown>,
 ): void {
-  // We cannot know downstream tool names without mounting, so this is a best-effort
-  // hint keyed on namespace prefixes present in the tiermap vs. downstreams declared.
-  const declaredNs = new Set(downstreams.map((d) => d.ns));
+  // The `dm` namespace is virtual (native tools), always implicitly declared.
+  const declaredNs = new Set<string>([...downstreams.map((d) => d.ns), NATIVE_NS]);
   for (const toolName of Object.keys(tiermap)) {
     const ns = toolName.split("_")[0];
     if (ns !== undefined && !declaredNs.has(ns)) {
