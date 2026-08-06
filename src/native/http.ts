@@ -1,22 +1,51 @@
 import type { Fetcher, FetchResponse } from "./types.js";
 
 /**
- * Browser User-Agent sent on every native HTTP request. Yahoo's v8 chart API (and
- * Wayback) are verified working keyless with a browser UA; some keyless endpoints
- * reject or challenge non-browser clients, so this is applied unconditionally.
+ * Browser User-Agent, used for every native HTTP request EXCEPT archive.org hosts
+ * (see `userAgentFor`). Yahoo's v8 chart API rejects/challenges non-browser clients
+ * and needs this.
  */
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
   "Chrome/124.0.0.0 Safari/537.36";
+
+/**
+ * Honest tool User-Agent, used only for archive.org hosts (see `userAgentFor`).
+ * archive.org hard-blocks requests that *claim* to be Chrome but lack Chrome's real
+ * TLS/header fingerprint (verified live 06.08: HTTP 498 in ~0.5s, reproduced across
+ * CDX search, snapshot fetch, and the bare homepage); an honest, non-impersonating UA
+ * is accepted (verified: HTTP 200, ~4-20s, inside the request timeout).
+ */
+const TOOL_USER_AGENT = "dm-runtime/0.1";
 
 /** Per-request timeout for native HTTP calls. A slow/throttled endpoint fails fast
  * instead of hanging the tool call. */
 const REQUEST_TIMEOUT_MS = 30_000;
 
 /**
+ * Select the User-Agent by destination host. The two keyless endpoints this proxy
+ * talks to want opposite things: Yahoo's v8 chart API rejects/challenges non-browser
+ * clients, while archive.org (CDX + snapshot fetch) hard-blocks a fake-browser UA
+ * (claims Chrome, lacks Chrome's TLS/header fingerprint) with an immediate HTTP 498 —
+ * an honest tool UA is accepted there instead. Both verified live 06.08.
+ */
+function userAgentFor(url: string): string {
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname.toLowerCase();
+  } catch {
+    return BROWSER_USER_AGENT;
+  }
+  if (hostname === "archive.org" || hostname.endsWith(".archive.org")) {
+    return TOOL_USER_AGENT;
+  }
+  return BROWSER_USER_AGENT;
+}
+
+/**
  * Real HTTP fetcher over the global `fetch` (Node >= 18). Follows redirects, sends a
- * browser User-Agent header, bounds the request to `REQUEST_TIMEOUT_MS`, reads the
- * body as UTF-8 text. Used by the production proxy.
+ * per-host User-Agent (see `userAgentFor`), bounds the request to
+ * `REQUEST_TIMEOUT_MS`, reads the body as UTF-8 text. Used by the production proxy.
  *
  * Network errors, aborts, and timeouts are caught here and turned into a `{status: 0,
  * body: ""}` response rather than a thrown exception, so callers (native tools) run
@@ -28,7 +57,7 @@ export function realFetcher(): Fetcher {
     try {
       const res = await fetch(url, {
         redirect: "follow",
-        headers: { "User-Agent": BROWSER_USER_AGENT },
+        headers: { "User-Agent": userAgentFor(url) },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       const body = await res.text();
