@@ -21,7 +21,7 @@ export interface TierEntry {
 }
 
 export type Tier = 0 | "1a" | "1b" | 2;
-export type Strategy = "passthrough" | "requery" | "resource" | "deny";
+export type Strategy = "passthrough" | "requery" | "resource" | "deny" | "native";
 
 /** Map of exposed (namespaced) tool name to its tier entry. */
 export type TierMap = Record<string, TierEntry>;
@@ -34,7 +34,13 @@ export class ConfigError extends Error {
 }
 
 const TIERS: readonly Tier[] = [0, "1a", "1b", 2];
-const STRATEGIES: readonly Strategy[] = ["passthrough", "requery", "resource", "deny"];
+const STRATEGIES: readonly Strategy[] = [
+  "passthrough",
+  "requery",
+  "resource",
+  "deny",
+  "native",
+];
 const NS_RE = /^[A-Za-z][A-Za-z0-9]*$/;
 const TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
 
@@ -139,6 +145,7 @@ export function validateTiermap(raw: unknown): TierMap {
     if (params !== undefined && !isPlainObject(params)) {
       throw new ConfigError(`tiermap["${toolName}"].params must be an object if present`);
     }
+    validateParams(toolName, strategy as Strategy, params);
     out[toolName] = {
       tier: tier as Tier,
       strategy: strategy as Strategy,
@@ -150,6 +157,57 @@ export function validateTiermap(raw: unknown): TierMap {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Strategy-specific params validation. Errors name the offending tiermap key so a
+ * malformed config fails loudly at startup, before any tool call.
+ */
+function validateParams(
+  toolName: string,
+  strategy: Strategy,
+  params: unknown,
+): void {
+  const where = `tiermap["${toolName}"].params`;
+  if (strategy === "requery") {
+    if (params === undefined) {
+      return;
+    }
+    const set = (params as Record<string, unknown>)["set"];
+    if (set !== undefined) {
+      if (!isPlainObject(set)) {
+        throw new ConfigError(`${where}.set must be an object of arg name -> string`);
+      }
+      for (const [k, v] of Object.entries(set)) {
+        if (typeof v !== "string") {
+          throw new ConfigError(`${where}.set["${k}"] must be a string (got ${fmt(v)})`);
+        }
+      }
+    }
+    return;
+  }
+  if (strategy === "resource") {
+    if (params === undefined) {
+      throw new ConfigError(`${where} is required for resource strategy`);
+    }
+    const nativeTool = (params as Record<string, unknown>)["nativeTool"];
+    if (typeof nativeTool !== "string" || nativeTool.length === 0) {
+      throw new ConfigError(
+        `${where}.nativeTool must be a non-empty string (got ${fmt(nativeTool)})`,
+      );
+    }
+    const argMap = (params as Record<string, unknown>)["argMap"];
+    if (!isPlainObject(argMap)) {
+      throw new ConfigError(`${where}.argMap must be an object of downstream arg -> native arg`);
+    }
+    for (const [k, v] of Object.entries(argMap)) {
+      if (typeof v !== "string") {
+        throw new ConfigError(`${where}.argMap["${k}"] must be a string (got ${fmt(v)})`);
+      }
+    }
+    return;
+  }
+  // passthrough, deny, native: params unused.
 }
 
 function isStringRecord(v: unknown): v is Record<string, string> {
