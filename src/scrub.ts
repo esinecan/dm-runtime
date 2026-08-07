@@ -96,10 +96,15 @@ export function scrubText(text: string, asof: string): string {
   const cutoff = asofDayNumber(asof);
   let out = stripWaybackWrappers(text);
 
-  // (a) ISO YYYY-MM-DD
+  // (a) ISO YYYY-MM-DD, with an optional ISO-8601 time component swallowed whole
+  // (`T` immediately follows the day digit, so a bare `\b` after the day never
+  // matches there — both are word characters, no boundary between them — and would
+  // silently leave a full "2026-08-01T00:00:00" datetime unredacted otherwise; found
+  // live via dm_search's `page_age` field, which the Brave API returns in exactly
+  // this shape).
   out = redact(
     out,
-    /\b(\d{4})-(\d{2})-(\d{2})\b/g,
+    /\b(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/g,
     (g) => dayNumber(Number(g[0]), Number(g[1]), Number(g[2])),
     cutoff,
   );

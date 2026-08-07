@@ -56,6 +56,16 @@ describe("scrubText: redact dates strictly after T", () => {
   it("ignores malformed dates rather than redacting them", () => {
     expect(scrubText("bad 2026-13-40 date", ASOF)).toBe("bad 2026-13-40 date");
   });
+
+  it("redacts an ISO-8601 datetime (date directly followed by a T-time component, no space)", () => {
+    // No word-boundary exists between a digit and "T", so a naive \b-bounded date
+    // regex silently misses this shape entirely (found live via dm_search's
+    // page_age field, e.g. Brave API's "2026-08-01T00:00:00").
+    expect(scrubText('page_age":"2026-08-01T00:00:00"', ASOF)).toBe(`page_age":"${REDACTION}"`);
+    expect(scrubText('page_age":"2026-06-02T23:59:59"', ASOF)).toBe('page_age":"2026-06-02T23:59:59"');
+    expect(scrubText('page_age":"2026-08-01T00:00:00.000Z"', ASOF)).toBe(`page_age":"${REDACTION}"`);
+    expect(scrubText('page_age":"2026-08-01T00:00:00+02:00"', ASOF)).toBe(`page_age":"${REDACTION}"`);
+  });
 });
 
 describe("scrubText: wayback / archive URL wrappers", () => {
