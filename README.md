@@ -36,12 +36,15 @@ npm test           # builds, then runs the offline vitest suite (no network, no 
 Run the proxy against the in-repo example config (mounts the stub + the native tools):
 
 ```bash
-DM_ASOF=2026-06-02 node dist/index.js
+BRAVE_API_KEY=<your key> DM_ASOF=2026-06-02 node dist/index.js
 ```
 
 It speaks MCP over stdio. Without `DM_ASOF` (or with a non-ISO-date value) it exits
-nonzero with a one-line message. `config/downstreams.json` and `config/tiermap.json`
-are the loaded config; their schema is documented in [`config/README.md`](config/README.md).
+nonzero with a one-line message; `config/tiermap.json` maps `dm_search`, so it also
+exits nonzero without `BRAVE_API_KEY` (drop the `dm_search` line from a copy of
+`config/tiermap.json` — pointed at via `DM_CONFIG_DIR` — to run key-free).
+`config/downstreams.json` and `config/tiermap.json` are the loaded config; their
+schema is documented in [`config/README.md`](config/README.md).
 
 ### Environment variables
 
