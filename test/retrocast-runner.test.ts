@@ -10,13 +10,16 @@ import {
   extractFinalResultText,
   extractInitTools,
   extractPiFinalResultText,
+  extractPiToolCallCounts,
   extractPiToolInventory,
   extractPredictionsBlock,
+  extractToolCallCounts,
   extractToolInventory,
   formatPiArgsForLog,
   parseStreamJsonLines,
   redactArgsList,
   redactSecret,
+  requiresBraveApiKey,
   resolveCacheDir,
   validatePredictions,
   validateRetrocastConfig,
@@ -166,6 +169,67 @@ describe("parseStreamJsonLines / extractInitTools / extractFinalResultText", () 
   it("picks the LAST result event when several are present", () => {
     const lines = [{ type: "result", result: "first" }, { type: "result", result: "second" }];
     expect(extractFinalResultText(lines)).toBe("second");
+  });
+});
+
+describe("extractToolCallCounts", () => {
+  it("counts tool_use blocks per name across assistant events", () => {
+    const lines = [
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", name: "mcp__dmproxy__dm_search", input: { query: "AAPL" } },
+            { type: "text", text: "researching" },
+          ],
+        },
+      },
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", name: "mcp__dmproxy__dm_search", input: { query: "MSFT" } },
+            { type: "tool_use", name: "mcp__dmproxy__dm_market_daily", input: { ticker: "AAPL" } },
+          ],
+        },
+      },
+      { type: "result", result: "done" },
+    ];
+    expect(extractToolCallCounts(lines)).toEqual({
+      mcp__dmproxy__dm_search: 2,
+      mcp__dmproxy__dm_market_daily: 1,
+    });
+  });
+
+  it("returns an empty object when no tool was ever called", () => {
+    expect(extractToolCallCounts([{ type: "result", result: "x" }])).toEqual({});
+  });
+});
+
+describe("extractPiToolCallCounts", () => {
+  it("counts tool_execution_start events per toolName", () => {
+    const lines = [
+      { type: "tool_execution_start", toolName: "dm_market_daily", args: { ticker: "AAPL" } },
+      { type: "tool_execution_start", toolName: "dm_search", args: { query: "x" } },
+      { type: "tool_execution_start", toolName: "dm_market_daily", args: { ticker: "MSFT" } },
+      { type: "tool_execution_end", toolName: "dm_market_daily" },
+    ];
+    expect(extractPiToolCallCounts(lines)).toEqual({ dm_market_daily: 2, dm_search: 1 });
+  });
+
+  it("returns an empty object when no tool was ever called", () => {
+    expect(extractPiToolCallCounts([{ type: "turn_end" }])).toEqual({});
+  });
+});
+
+describe("requiresBraveApiKey", () => {
+  it("is true when the tiermap maps dm_search", () => {
+    expect(requiresBraveApiKey({ dm_search: { tier: "1b", strategy: "native" } })).toBe(true);
+  });
+
+  it("is false when the tiermap does not map dm_search", () => {
+    expect(requiresBraveApiKey({ dm_market_daily: {} })).toBe(false);
+    expect(requiresBraveApiKey({})).toBe(false);
   });
 });
 

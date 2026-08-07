@@ -601,6 +601,106 @@ SAME two dates/instruments/horizon. Different player model, different harness, a
 6-sample comparison is not a rigorous head-to-head — noted as an observation, not a
 verdict on either model or harness.
 
+## Search (P5) and pilot v3
+
+P5 gave the claude-lane player a third tool, `dm_search` (see "Native tools" above),
+completing the v0 three-tool surface (`dm_market_daily`, `dm_wayback_fetch`,
+`dm_search`), and re-ran the P3 pilot shape (claude/haiku, same two dates, same
+instruments, same horizon) with all three tools available.
+
+### Containment
+
+Both dates: `system/init.tools == ["mcp__dmproxy__dm_market_daily",
+"mcp__dmproxy__dm_search", "mcp__dmproxy__dm_wayback_fetch"]` — read straight from the
+CLI's own authoritative `system`/`init` event — exactly the three `dm` tools, nothing
+else, on both dates. The regex backstop (`raw_tool_mentions`, every `mcp__` token
+anywhere in the raw transcript) agrees exactly with `init_tools` on both dates. Player
+`cwd` was an isolated per-date temp dir (e.g.
+`...\Temp\dm-retro-TQ9i2t\cwd`), never this repo.
+
+### Per-tool call counts (`runs/retro-2026-08-07T04-30-42-486Z/run-meta.json`)
+
+| date       | dm_market_daily | dm_search | dm_wayback_fetch |
+|------------|-----------------:|----------:|------------------:|
+| 2026-06-02 | 3                | 3         | 0                  |
+| 2026-06-16 | 3                | 3         | 0                  |
+
+**Expectation from the brief NOT confirmed**: "with search available, the player's
+trajectories get richer... search results give it URLs worth fetching" — the player
+called `dm_search` heavily (one query per instrument, both dates) but still never
+called `dm_wayback_fetch`, exactly like the P3 baseline. `dm_search`'s own results
+already carry a `snippet` field with enough text for the model to reason from directly,
+apparently removing any incentive to fetch the underlying page. Reported as observed,
+not as the brief anticipated.
+
+### Tool-result leak spot-check
+
+Independent grep (own regex, not `src/scrub.ts`'s, over the raw `tool_result` payload
+text specifically — not the whole transcript) across all 12 tool calls (6 per date):
+**2026-06-02**: 23,471 bytes of tool-result payload, max date found `2026-06-02`
+(exactly T), **zero** post-T date hits (ISO, ISO-8601-datetime, dotted, and month-name
+patterns all checked — including the ISO-8601-datetime shape `dm_search`'s `page_age`
+field uses), zero `archive.org` mentions, zero leak words. **2026-06-16**: 38,981 bytes,
+max date `2026-06-16`, same zero/zero/zero result. Both dates: `dm_market_daily` was
+called for all three instruments each date; `dm_wayback_fetch` was never called (see
+above), so its scrub-before-cache path was not exercised live this run (it is covered
+offline by `test/native.test.ts`/`test/proxy.test.ts` and by `leak-probe`).
+
+### Residual leak: confirmed live, and it is more benign than it first looked
+
+Manually reading the raw `dm_search` result payloads (not just regex-scanning them)
+turned up real instances of the year-less month-day content leak documented in
+`src/native/search.ts` and found during the live smoke test — e.g. 2026-06-02's AAPL
+search returned an article (itself dated `2026-06-01`, before T) discussing Apple's
+"WWDC 2026 ‘Key Catalyst’" with WWDC's own dates, "June 8-12", appearing in the
+snippet text with no year attached — after T by one week. Similar year-less mentions
+turned up for MSFT ("Build conference... on June 2–3") and NVDA ("Vera CPU
+announcements... expected through early June", "June 1 to June 4"). None of these trip
+the scrubber's date patterns (all require an explicit 4-digit year; see `src/scrub.ts`).
+
+**On inspection, though, every one of these is a legitimately-known-as-of-T mention of
+a SCHEDULED future event** (conference dates Apple/Microsoft/Nvidia had publicly
+announced well before T), phrased prospectively ("could serve as," "expected to,"
+"reports emerged that [x] would") — not a report of what actually happened at any of
+them. A real investor on the historical date would have had access to exactly this
+kind of calendar knowledge. This is a materially different, more benign case than the
+one found during the smoke test (a finviz snippet reporting what read as an already-
+executed analyst downgrade, "Aug 04, 11:15 AM... downgrade," while the same result's
+`page_age` claimed `2026-05-26` — that one looked like a live/dynamic page element
+bleeding an actual post-T event report into an old crawl). Both are the same
+mechanical gap (a year-less date fragment the scrubber cannot safely redact without
+mass-redacting ordinary past-year text) but this pilot's live instances all resolved,
+on manual read, to legitimate forward-looking content rather than outcome leaks. The
+player's own prediction theses cite these scheduled events directly (e.g. the AAPL
+2026-06-02 thesis: *"WWDC 2026 (June 8-12) serves as a key AI positioning catalyst"*),
+which is exactly the kind of period-authentic anticipatory reasoning the capsule is
+supposed to allow, not a leak of the eval framing.
+
+### BRAVE_API_KEY leak check
+
+Grepped for the literal key value across `runs/` (all pilot artifacts), `.cache/`,
+every git-tracked file in the working tree (`git grep`), the full git history
+(`git log --all -p | grep`), and the gitignored `dist/` build output. Zero hits
+everywhere. The only committed mentions of `X-Subscription-Token` are the header NAME
+in documentation/source/tests — never a value.
+
+### Scored comparison vs the P3 (search-less) baseline
+
+Both runs: claude/haiku, same two dates, same instruments, same horizon 5.
+
+| Run                                            | Tools available                                    | Accuracy | Mean Brier | vs. 0.25 baseline |
+|-------------------------------------------------|-----------------------------------------------------|----------|------------|--------------------|
+| P3 baseline (`retro-2026-08-06T21-58-51-689Z`)  | `dm_market_daily`, `dm_wayback_fetch`                | 16.7% (1/6) | 0.3347  | +0.0847 (worse)     |
+| P5 pilot v3 (`retro-2026-08-07T04-30-42-486Z`)  | `dm_market_daily`, `dm_wayback_fetch`, `dm_search`   | 16.7% (1/6) | 0.3575  | +0.1075 (worse)     |
+
+Same accuracy, marginally worse Brier with search available. The hit/miss pattern
+changed (P3's one hit was 2026-06-16 NVDA; v3's one hit is 2026-06-16 MSFT), and entry/
+exit closes are identical between runs for the same ticker/date (real Yahoo data,
+deterministic regardless of tool surface — a useful cross-check that nothing about the
+scoring pipeline drifted). At n=6 this is squarely v0 sample-size noise per DESIGN.md
+("v0 proves the capsule, not the science") — not a claim that search availability hurt
+or helped prediction quality.
+
 ## Config file formats
 
 See [`config/README.md`](config/README.md) for the full schema (including `requery`

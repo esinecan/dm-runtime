@@ -159,6 +159,31 @@ export function extractInitTools(lines) {
   return Array.isArray(tools) ? [...tools].sort() : [];
 }
 
+/**
+ * Per-tool call counts (P5, item 3 evidence requirement): the number of `tool_use`
+ * content blocks per `name` across every `assistant`-type stream event. Each
+ * `tool_use` block is one real invocation the model issued (verified against the raw
+ * `player-<date>.log`: assistant events carry
+ * `content:[{type:"tool_use",name:"mcp__dmproxy__dm_search",input:{...}}, ...]`),
+ * independent of `extractInitTools`/`extractToolInventory` above which only report
+ * WHICH tools were reachable or mentioned, not how many times each was actually
+ * called.
+ */
+export function extractToolCallCounts(lines) {
+  const counts = {};
+  for (const l of lines) {
+    if (!l || l["type"] !== "assistant") continue;
+    const content = l["message"] && l["message"]["content"];
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (block && block["type"] === "tool_use" && typeof block["name"] === "string") {
+        counts[block["name"]] = (counts[block["name"]] || 0) + 1;
+      }
+    }
+  }
+  return counts;
+}
+
 /** The final assistant answer text: the `result` field of the last `type:"result"` event. */
 export function extractFinalResultText(lines) {
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -243,6 +268,12 @@ export function buildToolsAllowlist(serverName, tiermap) {
   return Object.keys(tiermap)
     .sort()
     .map((tool) => `mcp__${serverName}__${tool}`);
+}
+
+/** True when a tiermap maps dm_search — mirrors the proxy's own startup check
+ * (src/index.ts) for whether BRAVE_API_KEY is required. */
+export function requiresBraveApiKey(tiermap) {
+  return Object.prototype.hasOwnProperty.call(tiermap, "dm_search");
 }
 
 // ---------------------------------------------------------------------------
@@ -457,6 +488,19 @@ export function extractPiToolInventory(lines) {
   return [...found].sort();
 }
 
+/** Per-tool call counts for a pi run (P5, item 3 evidence requirement) — the sibling
+ * of `extractToolCallCounts` above, counting `tool_execution_start` events per
+ * `toolName` instead of the claude path's `tool_use` content blocks. */
+export function extractPiToolCallCounts(lines) {
+  const counts = {};
+  for (const l of lines) {
+    if (l && l["type"] === "tool_execution_start" && typeof l["toolName"] === "string") {
+      counts[l["toolName"]] = (counts[l["toolName"]] || 0) + 1;
+    }
+  }
+  return counts;
+}
+
 /** Minimal config validation. Throws with a descriptive message on any problem. */
 export function validateRetrocastConfig(raw) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
@@ -664,6 +708,15 @@ async function runOneDate(date, cfg) {
     writeFileSync(join(proxyConfigDir, "tiermap.json"), tiermapText);
     const tiermap = JSON.parse(tiermapText);
 
+    // Same requirement the proxy enforces at its own startup (src/index.ts): fail
+    // loud here too, before spawning anything, rather than let the player discover a
+    // broken dm_search via an opaque MCP connection failure.
+    if (requiresBraveApiKey(tiermap) && !process.env["BRAVE_API_KEY"]) {
+      throw new Error(
+        `${cfg.tiermap_file} maps dm_search but BRAVE_API_KEY is not set in the runner's environment`,
+      );
+    }
+
     const toolsAllowlist = buildToolsAllowlist(MCP_SERVER_NAME, tiermap);
 
     const proxyEnv = {
@@ -674,6 +727,15 @@ async function runOneDate(date, cfg) {
     if (process.env["DM_NATIVE_HTTP"]) {
       proxyEnv.DM_NATIVE_HTTP = process.env["DM_NATIVE_HTTP"];
     }
+    if (process.env["BRAVE_API_KEY"]) {
+      proxyEnv.BRAVE_API_KEY = process.env["BRAVE_API_KEY"];
+    }
+
+    // Cache-hit visibility (P5): mirrors the pi path's cacheFilesBefore/After — a
+    // rough miss counter (a hit never adds a file, a miss always does), useful
+    // evidence now that the default cache_dir is persistent/shared rather than a
+    // fresh temp dir every run.
+    const cacheFilesBefore = countCacheFiles(proxyCacheDir);
 
     const mcpConfig = {
       mcpServers: {
@@ -707,6 +769,8 @@ async function runOneDate(date, cfg) {
     // tool the CLI itself didn't grant — a containment violation worth surfacing).
     const rawToolMentions = extractToolInventory(result.stdout);
     const toolInventory = initTools.length > 0 ? initTools : rawToolMentions;
+    const toolCallCounts = extractToolCallCounts(lines);
+    const cacheFilesAfter = countCacheFiles(proxyCacheDir);
 
     let predictions = [];
     let invalidCount = 0;
@@ -728,6 +792,9 @@ async function runOneDate(date, cfg) {
       toolInventory,
       initTools,
       rawToolMentions,
+      toolCallCounts,
+      cacheFilesBefore,
+      cacheFilesAfter,
       numPredictionsParsed: predictions.length,
       numInvalid: invalidCount,
       parseError,
@@ -908,6 +975,7 @@ async function runOneDatePi(date, cfg) {
     const lines = parseStreamJsonLines(runResult.stdout);
     const resultText = extractPiFinalResultText(lines) ?? runResult.stdout;
     const toolsCalled = extractPiToolInventory(lines);
+    const toolCallCounts = extractPiToolCallCounts(lines);
 
     let predictions = [];
     let invalidCount = 0;
@@ -941,6 +1009,7 @@ async function runOneDatePi(date, cfg) {
       primeTimedOut: primeResult.timedOut,
       toolsAllowlist,
       toolsCalled,
+      toolCallCounts,
       mcpServersConfigured: Object.keys(mcpConfig.mcpServers),
       numPredictionsParsed: predictions.length,
       numInvalid: invalidCount,
@@ -1029,6 +1098,7 @@ async function main() {
         `parsed=${dm.numPredictionsParsed} invalid=${dm.numInvalid} parse_error=${dm.parseError ?? "none"}\n` +
         `tools_allowlist (authoritative, the --tools flag this runner passed)=${JSON.stringify(dm.toolsAllowlist)}\n` +
         `tools_called (observed, from tool_execution_start events)=${JSON.stringify(dm.toolsCalled)}\n` +
+        `tool_call_counts (per-tool, from tool_execution_start events)=${JSON.stringify(dm.toolCallCounts)}\n` +
         `mcp_servers_configured (this run's entire mcp.json)=${JSON.stringify(dm.mcpServersConfigured)}\n` +
         `cache_files_before=${dm.cacheFilesBefore} cache_files_after=${dm.cacheFilesAfter} ` +
         `(delta=${dm.cacheFilesAfter - dm.cacheFilesBefore}; a hit never adds a file, a miss always does)\n` +
@@ -1070,6 +1140,7 @@ async function main() {
         parse_error: dm.parseError,
         tools_allowlist: dm.toolsAllowlist,
         tools_called: dm.toolsCalled,
+        tool_call_counts: dm.toolCallCounts,
         mcp_servers_configured: dm.mcpServersConfigured,
         cache_files_before: dm.cacheFilesBefore,
         cache_files_after: dm.cacheFilesAfter,
@@ -1087,6 +1158,9 @@ async function main() {
       `parsed=${dm.numPredictionsParsed} invalid=${dm.numInvalid} parse_error=${dm.parseError ?? "none"}\n` +
       `init_tools (authoritative, from system/init)=${JSON.stringify(dm.initTools)}\n` +
       `raw_tool_mentions (regex backstop over full stdout)=${JSON.stringify(dm.rawToolMentions)}\n` +
+      `tool_call_counts (per-tool, from assistant tool_use blocks)=${JSON.stringify(dm.toolCallCounts)}\n` +
+      `cache_files_before=${dm.cacheFilesBefore} cache_files_after=${dm.cacheFilesAfter} ` +
+      `(delta=${dm.cacheFilesAfter - dm.cacheFilesBefore}; a hit never adds a file, a miss always does)\n` +
       `--- STDOUT (raw --output-format stream-json, one JSON object per line) ---\n${dm.rawStdout}\n` +
       `--- STDERR ---\n${dm.rawStderr}\n`;
     writeFileSync(logPath, logText);
@@ -1099,7 +1173,10 @@ async function main() {
       anyDateEmpty = true;
       log(`date ${date}: 0 parseable predictions (parse_error=${dm.parseError ?? "n/a"}) — recorded, moving on`);
     } else {
-      log(`date ${date}: ${dm.numPredictionsParsed} prediction(s) parsed, tools=[${dm.toolInventory.join(", ")}]`);
+      log(
+        `date ${date}: ${dm.numPredictionsParsed} prediction(s) parsed, tools=[${dm.toolInventory.join(", ")}], ` +
+          `tool_call_counts=${JSON.stringify(dm.toolCallCounts)}`,
+      );
     }
 
     dateMetas.push({
@@ -1114,6 +1191,9 @@ async function main() {
       tool_inventory: dm.toolInventory,
       init_tools: dm.initTools,
       raw_tool_mentions: dm.rawToolMentions,
+      tool_call_counts: dm.toolCallCounts,
+      cache_files_before: dm.cacheFilesBefore,
+      cache_files_after: dm.cacheFilesAfter,
       player_log: `player-${date}.log`,
     });
   }
