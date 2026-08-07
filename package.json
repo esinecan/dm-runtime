@@ -19,7 +19,8 @@
     "leak-probe": "node scripts/leak-probe.mjs",
     "smoke:live": "node scripts/smoke-live.mjs",
     "retrocast": "node scripts/run-retrocast.mjs",
-    "score": "node scripts/score-retrocast.mjs"
+    "score": "node scripts/score-retrocast.mjs",
+    "compare": "node scripts/compare-runs.mjs"
   },
   "engines": {
     "node": ">=20"

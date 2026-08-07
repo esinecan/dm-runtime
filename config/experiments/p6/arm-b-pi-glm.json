@@ -1,0 +1,21 @@
+{
+  "dates": [
+    "2026-06-02",
+    "2026-06-09",
+    "2026-06-16",
+    "2026-06-23",
+    "2026-06-30",
+    "2026-07-07",
+    "2026-07-14",
+    "2026-07-21"
+  ],
+  "player_harness": "pi",
+  "player_model": "glm-5.2",
+  "pi_provider": "zai",
+  "pi_model": "glm-5.2",
+  "instruments": ["AAPL", "MSFT", "NVDA"],
+  "horizon_days": 5,
+  "player_timeout_min": 15,
+  "out_dir": "runs",
+  "pi_cache_dir": ".cache/p6"
+}

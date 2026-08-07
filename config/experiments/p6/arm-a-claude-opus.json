@@ -1,0 +1,19 @@
+{
+  "dates": [
+    "2026-06-02",
+    "2026-06-09",
+    "2026-06-16",
+    "2026-06-23",
+    "2026-06-30",
+    "2026-07-07",
+    "2026-07-14",
+    "2026-07-21"
+  ],
+  "player_harness": "claude",
+  "player_model": "opus",
+  "instruments": ["AAPL", "MSFT", "NVDA"],
+  "horizon_days": 5,
+  "player_timeout_min": 15,
+  "out_dir": "runs",
+  "cache_dir": ".cache/p6"
+}
