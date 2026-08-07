@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildPiMcpConfig,
+  buildPiPrimeArgs,
+  buildPiRunArgs,
+  buildPiToolsAllowlist,
+  buildPiUserPrompt,
   buildPlayerPrompt,
   buildToolsAllowlist,
   extractFinalResultText,
   extractInitTools,
+  extractPiFinalResultText,
+  extractPiToolInventory,
   extractPredictionsBlock,
   extractToolInventory,
+  formatPiArgsForLog,
   parseStreamJsonLines,
+  redactArgsList,
+  redactSecret,
   validatePredictions,
   validateRetrocastConfig,
 } from "../scripts/run-retrocast.mjs";
@@ -205,5 +215,228 @@ describe("validateRetrocastConfig", () => {
   it("rejects a missing out_dir", () => {
     const { out_dir, ...rest } = base;
     expect(() => validateRetrocastConfig(rest)).toThrow(/out_dir/);
+  });
+
+  it("defaults player_harness to claude and leaves pi fields at their defaults", () => {
+    const cfg = validateRetrocastConfig(base);
+    expect(cfg.player_harness).toBe("claude");
+    expect(cfg.pi_provider).toBe("deepseek");
+    expect(cfg.pi_model).toBe("deepseek-v4-flash");
+    expect(cfg.pi_cache_dir).toBe(".cache");
+  });
+
+  it("accepts player_harness: pi", () => {
+    const cfg = validateRetrocastConfig({ ...base, player_harness: "pi" });
+    expect(cfg.player_harness).toBe("pi");
+  });
+
+  it("respects explicit pi_provider/pi_model/pi_cache_dir overrides", () => {
+    const cfg = validateRetrocastConfig({
+      ...base,
+      player_harness: "pi",
+      pi_provider: "someprovider",
+      pi_model: "some-model",
+      pi_cache_dir: ".cache-custom",
+    });
+    expect(cfg.pi_provider).toBe("someprovider");
+    expect(cfg.pi_model).toBe("some-model");
+    expect(cfg.pi_cache_dir).toBe(".cache-custom");
+  });
+
+  it("rejects an invalid player_harness value", () => {
+    expect(() => validateRetrocastConfig({ ...base, player_harness: "gemini" })).toThrow(/player_harness/);
+  });
+});
+
+describe("buildPiUserPrompt", () => {
+  it("never mentions retrocast/simulation/archive framing words", () => {
+    const prompt = buildPiUserPrompt();
+    const forbidden = /retrocast|simulation|evaluation|archive|wayback|snapshot|DM_ASOF|cutoff/i;
+    expect(prompt).not.toMatch(forbidden);
+  });
+
+  it("is a non-empty string (pi -p requires a prompt)", () => {
+    expect(typeof buildPiUserPrompt()).toBe("string");
+    expect(buildPiUserPrompt().length).toBeGreaterThan(0);
+  });
+});
+
+describe("buildPiToolsAllowlist", () => {
+  it("returns tiermap keys verbatim, sorted (no server prefix, unlike the claude path)", () => {
+    const tiermap = { dm_market_daily: {}, dm_wayback_fetch: {} };
+    expect(buildPiToolsAllowlist(tiermap)).toEqual(["dm_market_daily", "dm_wayback_fetch"]);
+  });
+});
+
+describe("buildPiMcpConfig", () => {
+  it("configures exactly one server (dmproxy) with direct tools, no prefix, and the proxy tool hidden", () => {
+    const cfg = buildPiMcpConfig({
+      proxyBin: "C:/repo/dist/index.js",
+      proxyEnv: { DM_ASOF: "2026-06-02", DM_CONFIG_DIR: "C:/tmp/config", DM_CACHE_DIR: "C:/tmp/cache" },
+    });
+    expect(Object.keys(cfg.mcpServers)).toEqual(["dmproxy"]);
+    expect(cfg.settings).toEqual({ toolPrefix: "none", disableProxyTool: true });
+    expect(cfg.mcpServers.dmproxy).toEqual({
+      command: "node",
+      args: ["C:/repo/dist/index.js"],
+      env: { DM_ASOF: "2026-06-02", DM_CONFIG_DIR: "C:/tmp/config", DM_CACHE_DIR: "C:/tmp/cache" },
+      lifecycle: "eager",
+      directTools: true,
+    });
+  });
+});
+
+describe("buildPiPrimeArgs", () => {
+  const args = buildPiPrimeArgs({ provider: "deepseek", model: "deepseek-v4-flash", apiKey: "sk-super-secret" });
+
+  it("passes the literal api key value (not the env var name)", () => {
+    expect(args).toContain("sk-super-secret");
+    expect(args).not.toContain("DEEPSEEK_API_KEY");
+  });
+
+  it("disables all tools and skips session persistence — infrastructure only, no research task", () => {
+    expect(args).toContain("--no-tools");
+    expect(args).toContain("--no-session");
+    expect(args).not.toContain("--tools");
+    expect(args).not.toContain("--system-prompt");
+  });
+
+  it("loads only the pi-mcp-adapter extension", () => {
+    expect(args).toContain("--no-extensions");
+    const eIndex = args.indexOf("-e");
+    expect(eIndex).toBeGreaterThanOrEqual(0);
+    expect(args[eIndex + 1]).toMatch(/pi-mcp-adapter/);
+  });
+
+  it("requests json output mode", () => {
+    const modeIndex = args.indexOf("--mode");
+    expect(args[modeIndex + 1]).toBe("json");
+  });
+});
+
+describe("buildPiRunArgs", () => {
+  const args = buildPiRunArgs({
+    provider: "deepseek",
+    model: "deepseek-v4-flash",
+    apiKey: "sk-super-secret",
+    systemPrompt: "Today is 2026-06-02. Research AAPL.",
+    userPrompt: "Begin now.",
+    toolsAllowlist: ["dm_market_daily", "dm_wayback_fetch"],
+    sessionDir: "C:/tmp/pi-sessions",
+  });
+
+  it("passes the literal api key value", () => {
+    expect(args).toContain("sk-super-secret");
+  });
+
+  it("uses a full --system-prompt replacement, not --append-system-prompt", () => {
+    const idx = args.indexOf("--system-prompt");
+    expect(idx).toBeGreaterThanOrEqual(0);
+    expect(args[idx + 1]).toBe("Today is 2026-06-02. Research AAPL.");
+    expect(args).not.toContain("--append-system-prompt");
+  });
+
+  it("passes an exclusive --tools allowlist excluding the mcp gateway tool, and no --no-tools", () => {
+    const idx = args.indexOf("--tools");
+    expect(args[idx + 1]).toBe("dm_market_daily,dm_wayback_fetch");
+    expect(args).not.toContain("--no-tools");
+    expect(args).not.toContain("mcp");
+  });
+
+  it("disables built-in tools and persists the session", () => {
+    expect(args).toContain("--no-builtin-tools");
+    const idx = args.indexOf("--session-dir");
+    expect(args[idx + 1]).toBe("C:/tmp/pi-sessions");
+    expect(args).not.toContain("--no-session");
+  });
+});
+
+describe("redactSecret / redactArgsList / formatPiArgsForLog", () => {
+  it("replaces every occurrence of the secret with a fixed marker", () => {
+    expect(redactSecret("--api-key sk-abc123 --model x sk-abc123", "sk-abc123")).toBe(
+      "--api-key <redacted> --model x <redacted>",
+    );
+  });
+
+  it("is a no-op when the secret is empty/undefined", () => {
+    expect(redactSecret("hello", "")).toBe("hello");
+    expect(redactSecret("hello", undefined)).toBe("hello");
+  });
+
+  it("redacts the secret out of a full constructed argv (the real never-persist-the-key path)", () => {
+    const args = buildPiRunArgs({
+      provider: "deepseek",
+      model: "deepseek-v4-flash",
+      apiKey: "sk-super-secret",
+      systemPrompt: "Today is 2026-06-02.",
+      userPrompt: "Begin now.",
+      toolsAllowlist: ["dm_market_daily"],
+      sessionDir: "C:/tmp/pi-sessions",
+    });
+    const safe = redactArgsList(args, "sk-super-secret");
+    expect(safe.join(" ")).not.toContain("sk-super-secret");
+    expect(safe).toContain("<redacted>");
+  });
+
+  it("quotes args containing whitespace when formatting for a log line", () => {
+    const rendered = formatPiArgsForLog(["--system-prompt", "Today is 2026-06-02. Research AAPL.", "--no-tools"]);
+    expect(rendered).toBe('--system-prompt "Today is 2026-06-02. Research AAPL." --no-tools');
+  });
+});
+
+describe("extractPiFinalResultText", () => {
+  const streamText = [
+    JSON.stringify({ type: "session", id: "x" }),
+    JSON.stringify({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "internal reasoning, not the answer" },
+          { type: "text", text: '```json\n[{"instrument":"AAPL","direction":"up"}]\n```' },
+        ],
+      },
+    }),
+  ].join("\n");
+
+  it("joins only text-type content parts from the last assistant message_end, skipping thinking", () => {
+    const lines = parseStreamJsonLines(streamText);
+    const text = extractPiFinalResultText(lines);
+    expect(text).toContain('"instrument":"AAPL"');
+    expect(text).not.toContain("internal reasoning");
+  });
+
+  it("picks the LAST assistant message_end when several are present", () => {
+    const lines = [
+      { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "first" }] } },
+      { type: "message_end", message: { role: "user", content: [{ type: "text", text: "ignored" }] } },
+      { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "second" }] } },
+    ];
+    expect(extractPiFinalResultText(lines)).toBe("second");
+  });
+
+  it("returns null when there is no assistant message_end event", () => {
+    expect(extractPiFinalResultText([{ type: "turn_end" }])).toBeNull();
+  });
+
+  it("returns null when the assistant's final content has no text parts", () => {
+    const lines = [{ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: "x" }] } }];
+    expect(extractPiFinalResultText(lines)).toBeNull();
+  });
+});
+
+describe("extractPiToolInventory", () => {
+  it("collects distinct toolName values from tool_execution_start events, sorted", () => {
+    const lines = [
+      { type: "tool_execution_start", toolName: "dm_market_daily", args: { ticker: "AAPL" } },
+      { type: "tool_execution_start", toolName: "dm_wayback_fetch", args: {} },
+      { type: "tool_execution_start", toolName: "dm_market_daily", args: { ticker: "MSFT" } },
+      { type: "tool_execution_end", toolName: "dm_market_daily" },
+    ];
+    expect(extractPiToolInventory(lines)).toEqual(["dm_market_daily", "dm_wayback_fetch"]);
+  });
+
+  it("returns an empty array when no tool was ever called", () => {
+    expect(extractPiToolInventory([{ type: "turn_end" }])).toEqual([]);
   });
 });

@@ -48,6 +48,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -63,6 +64,38 @@ const MCP_SERVER_NAME = "dmproxy";
 
 /** Regex for exposed MCP tool names as Claude Code CLI namespaces them. */
 const MCP_TOOL_RE = /mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+/g;
+
+/**
+ * Absolute path to the pi MCP adapter extension (P4, second player harness). Loaded
+ * explicitly with `-e` alongside `--no-extensions` so it is the ONLY pi extension active —
+ * no subagents, no other installed extensions. Not configurable from retrocast config: this
+ * is a fixed box path, same spirit as PROXY_BIN above.
+ */
+const PI_MCP_ADAPTER_PATH = "C:\\Users\\yepis\\rig\\pi-mcp-adapter";
+
+/**
+ * Timeout for the pi "priming" call (P4) — a cheap, tool-free `-p` invocation whose only job
+ * is to make the pi-mcp-adapter extension connect to the dm proxy once and write its tool
+ * metadata to `<agentDir>/mcp-cache.json` BEFORE the real research call.
+ *
+ * Verified empirically on this box (pi 0.83.0), because the brief flagged this exact
+ * mechanism as verify-don't-assume: `directTools` resolution reads the adapter's metadata
+ * cache SYNCHRONOUSLY at extension load, before the `lifecycle: "eager"` MCP connect
+ * (triggered at session start) has had a chance to finish. On a brand-new bare
+ * `PI_CODING_AGENT_DIR` there is no cache file yet, so a single one-shot `-p` call with
+ * `--tools dm_wayback_fetch,dm_market_daily` (the adapter's generic `mcp` gateway tool
+ * deliberately excluded) got a tool list of exactly ZERO — the model said so directly
+ * ("Available tools: (none)... I can't fabricate a close price") rather than falling back to
+ * the gateway. A second invocation reusing the SAME agent dir (cache now warm from the first
+ * run) got the two tools directly, by name, and called one successfully. This priming step
+ * reproduces that warm state deliberately, every date, in a fresh dir.
+ *
+ * This is infrastructure bootstrap, not a second "shot" at the task: the priming call never
+ * receives the research system prompt, is not given the dm tools at all (`--no-tools`), and
+ * never calls a dm tool — it exists purely to make the adapter's own eager-connect-at-
+ * session-start machinery run once before the timed research call.
+ */
+const PI_PRIME_TIMEOUT_MS = 3 * 60_000;
 
 // ---------------------------------------------------------------------------
 // Pure helpers (unit-tested offline in test/retrocast-runner.test.ts)
@@ -212,6 +245,218 @@ export function buildToolsAllowlist(serverName, tiermap) {
     .map((tool) => `mcp__${serverName}__${tool}`);
 }
 
+// ---------------------------------------------------------------------------
+// Pi harness helpers (P4 — second player harness, portability + ambient-leak test).
+// The task framing is IDENTICAL to the claude path: `buildPlayerPrompt` above is reused
+// verbatim as pi's `--system-prompt`, a FULL replacement rather than an append — pi's
+// documented advantage over the claude harness, whose `--append-system-prompt` sits on top
+// of an ambient system-reminder block this runner cannot remove (see README "harness-ambient
+// leakage"). Pi tool naming, output shape, and the priming requirement above were all
+// verified empirically on this box before being encoded here — see README "pi as player
+// harness" for the full evidence.
+// ---------------------------------------------------------------------------
+
+/**
+ * The pi player's user-turn message. Deliberately generic and content-free — ALL task
+ * framing lives in the system prompt (`buildPlayerPrompt`, reused unchanged for pi). Never
+ * mentions retrocast/simulation/evaluation/archive framing words, same standard as
+ * `buildPlayerPrompt`.
+ */
+export function buildPiUserPrompt() {
+  return "Begin now. Research and report your predictions as instructed.";
+}
+
+/**
+ * Build the `--tools` exclusive allowlist for pi from the tiermap keys actually in play.
+ * Unlike the claude path (`buildToolsAllowlist`, which namespaces as `mcp__<server>__<tool>`),
+ * pi's direct-tool names equal the tiermap keys VERBATIM — the per-run mcp.json this runner
+ * writes (`buildPiMcpConfig`) sets `settings.toolPrefix: "none"`, and pi-mcp-adapter's
+ * `formatToolName` with prefix "none" returns the original MCP tool name unchanged (verified
+ * empirically: `mcp({server:"dmproxy"})` listed `dm_wayback_fetch`/`dm_market_daily`, and a
+ * `--tools dm_wayback_fetch,dm_market_daily` run had the model call `dm_market_daily` as a
+ * directly-named tool, not through the `mcp` gateway).
+ */
+export function buildPiToolsAllowlist(tiermap) {
+  return Object.keys(tiermap).sort();
+}
+
+/**
+ * Build the per-run pi-mcp-adapter config object, written to `<agentDir>/mcp.json`. Exactly
+ * one server ("dmproxy") — this is the containment guarantee at the config level, verified
+ * live via the adapter's own `mcp({})` status call reporting "1/1 servers" under a bare
+ * `PI_CODING_AGENT_DIR` (vs. the 8+ servers — serena, cortex-generic, forum, ... — configured
+ * in this box's real `~/.pi/agent/mcp.json`, none of which leaked through).
+ *
+ * `directTools: true` + `toolPrefix: "none"` (in `settings`, applies box-wide to this config)
+ * register the two dm tools as individually-named pi tools instead of routing them through
+ * the adapter's generic `mcp` gateway tool; `disableProxyTool: true` additionally hides that
+ * gateway once direct tools are available from cache. `lifecycle: "eager"` connects at
+ * session start rather than waiting for a tool call — required for the priming step (see
+ * `PI_PRIME_TIMEOUT_MS` doc). `lifecycle` is excluded from the adapter's own cache-identity
+ * hash (pi-mcp-adapter/metadata-cache.ts `computeServerHash` — deliberately excludes
+ * lifecycle/idleTimeout/debug, since those are runtime behavior, not server identity), so
+ * using the identical config for both the priming and the real call is safe: the real call
+ * will see the priming call's cache as valid.
+ */
+export function buildPiMcpConfig({ proxyBin, proxyEnv }) {
+  return {
+    settings: { toolPrefix: "none", disableProxyTool: true },
+    mcpServers: {
+      dmproxy: {
+        command: "node",
+        args: [proxyBin],
+        env: proxyEnv,
+        lifecycle: "eager",
+        directTools: true,
+      },
+    },
+  };
+}
+
+/**
+ * Args for the priming call (see `PI_PRIME_TIMEOUT_MS`): no research prompt, no tools at all
+ * (`--no-tools`), no persisted session (it carries no evidence value — it never sees the task
+ * or calls a dm tool). `apiKey` must be the literal env-var VALUE, never the var name — see
+ * the `--api-key` bug documented in the pi-queue brief and README. Callers MUST redact
+ * `apiKey` out of these args (see `redactArgsList`/`redactSecret`) before writing them
+ * anywhere; this function has no opinion on logging, only on what pi needs to run.
+ */
+export function buildPiPrimeArgs({ provider, model, apiKey }) {
+  return [
+    "-p",
+    "OK",
+    "--provider",
+    provider,
+    "--model",
+    model,
+    "--api-key",
+    apiKey,
+    "--no-tools",
+    "--no-extensions",
+    "-e",
+    PI_MCP_ADAPTER_PATH,
+    "--no-skills",
+    "--no-context-files",
+    "--no-prompt-templates",
+    "--no-themes",
+    "--no-session",
+    "--mode",
+    "json",
+  ];
+}
+
+/**
+ * Args for the real research call: full `--system-prompt` replacement (the clock lie plus
+ * task framing, from `buildPlayerPrompt`), the exclusive `--tools` allowlist (the adapter's
+ * `mcp` gateway tool is deliberately NOT in this list — see `buildPiMcpConfig` doc; verified
+ * empirically that pi's `--tools` flag is an enforced allowlist beneath the extension, not
+ * merely descriptive: with the gateway excluded and direct tools not yet cached, a probe run
+ * got zero tools rather than silently falling back to the gateway), and a `--session-dir` so
+ * the full transcript is persisted as evidence (never `--no-session` for this call).
+ */
+export function buildPiRunArgs({ provider, model, apiKey, systemPrompt, userPrompt, toolsAllowlist, sessionDir }) {
+  return [
+    "-p",
+    userPrompt,
+    "--provider",
+    provider,
+    "--model",
+    model,
+    "--api-key",
+    apiKey,
+    "--system-prompt",
+    systemPrompt,
+    "--no-builtin-tools",
+    "--tools",
+    toolsAllowlist.join(","),
+    "--no-extensions",
+    "-e",
+    PI_MCP_ADAPTER_PATH,
+    "--no-skills",
+    "--no-context-files",
+    "--no-prompt-templates",
+    "--no-themes",
+    "--session-dir",
+    sessionDir,
+    "--mode",
+    "json",
+  ];
+}
+
+/**
+ * Replace every occurrence of `secret` in `text` with a fixed redaction marker. Applied to
+ * every piece of pi-related text before it is written to any persisted file (player logs,
+ * session copies, run-meta.json) — belt-and-braces alongside never constructing a log message
+ * that embeds the key in the first place. No-op (returns `text` unchanged) if `secret` is
+ * empty/undefined, so it is always safe to call even when there is nothing to redact.
+ */
+export function redactSecret(text, secret) {
+  if (!secret) return text;
+  return text.split(secret).join("<redacted>");
+}
+
+/** `redactSecret` mapped over an argv array — the shape `buildPiPrimeArgs`/`buildPiRunArgs`
+ * return, and the shape that must never be persisted un-redacted. */
+export function redactArgsList(args, secret) {
+  return args.map((a) => redactSecret(a, secret));
+}
+
+/** Human-readable rendering of an (already-redacted) pi argv array for evidence logs —
+ * quotes any argument containing whitespace so the line stays copy-pasteable. */
+export function formatPiArgsForLog(args) {
+  return args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(" ");
+}
+
+/**
+ * Extract the final assistant answer text from a parsed `--mode json` pi event stream: the
+ * `text`-type content parts of the LAST `message_end` event whose `message.role` is
+ * "assistant". Pi interleaves `thinking` and `text` content parts in the same message —
+ * only `text` is the player's actual answer (`thinking` is internal reasoning; it is included
+ * separately in the ambient-leak grep target but never in prediction parsing, same as the
+ * claude path never parses predictions out of anything but the final result text). Returns
+ * `null` if no assistant `message_end` event is present, or its text content is empty.
+ */
+export function extractPiFinalResultText(lines) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i];
+    if (l && l["type"] === "message_end" && l["message"] && l["message"]["role"] === "assistant") {
+      const content = l["message"]["content"];
+      if (!Array.isArray(content)) return null;
+      const text = content
+        .filter((c) => c && c["type"] === "text" && typeof c["text"] === "string")
+        .map((c) => c["text"])
+        .join("\n");
+      return text.length > 0 ? text : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Authoritative-by-OBSERVATION tool inventory for a pi run: the distinct `toolName` values
+ * across every `tool_execution_start` event in a parsed `--mode json` stream, sorted.
+ *
+ * This is NOT the same evidentiary shape as the claude path's `extractInitTools`: claude's
+ * `system/init.tools` is an authoritative GRANT list straight from the CLI, present whether
+ * or not the player ever calls anything. Verified empirically that pi's `--mode json` stream
+ * has no equivalent upfront grant-list event (event types observed: session, agent_start,
+ * turn_start, message_start/update/end, tool_execution_start/end, turn_end, agent_end,
+ * agent_settled — none of them enumerate the granted tool set). This function instead
+ * records tools actually CALLED — a subset check against the `--tools` allowlist the runner
+ * itself constructed and passed (the authoritative grant, by construction: see
+ * `buildPiRunArgs` doc for the empirical proof that pi's `--tools` flag really does gate
+ * beneath the extension, not just describe it).
+ */
+export function extractPiToolInventory(lines) {
+  const found = new Set();
+  for (const l of lines) {
+    if (l && l["type"] === "tool_execution_start" && typeof l["toolName"] === "string") {
+      found.add(l["toolName"]);
+    }
+  }
+  return [...found].sort();
+}
+
 /** Minimal config validation. Throws with a descriptive message on any problem. */
 export function validateRetrocastConfig(raw) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
@@ -241,6 +486,16 @@ export function validateRetrocastConfig(raw) {
   if (typeof outDir !== "string" || outDir.length === 0) {
     throw new Error("config.out_dir must be a non-empty string");
   }
+  const playerHarness = raw["player_harness"] !== undefined ? raw["player_harness"] : "claude";
+  if (playerHarness !== "claude" && playerHarness !== "pi") {
+    throw new Error(`config.player_harness must be "claude" or "pi" (got ${fmtConfigValue(playerHarness)})`);
+  }
+  const piProvider =
+    typeof raw["pi_provider"] === "string" && raw["pi_provider"].length > 0 ? raw["pi_provider"] : "deepseek";
+  const piModel =
+    typeof raw["pi_model"] === "string" && raw["pi_model"].length > 0 ? raw["pi_model"] : "deepseek-v4-flash";
+  const piCacheDir =
+    typeof raw["pi_cache_dir"] === "string" && raw["pi_cache_dir"].length > 0 ? raw["pi_cache_dir"] : ".cache";
   return {
     dates,
     player_model: playerModel,
@@ -250,7 +505,15 @@ export function validateRetrocastConfig(raw) {
     out_dir: outDir,
     downstreams_file: typeof raw["downstreams_file"] === "string" ? raw["downstreams_file"] : "config/pilot-downstreams.json",
     tiermap_file: typeof raw["tiermap_file"] === "string" ? raw["tiermap_file"] : "config/pilot-tiermap.json",
+    player_harness: playerHarness,
+    pi_provider: piProvider,
+    pi_model: piModel,
+    pi_cache_dir: piCacheDir,
   };
+}
+
+function fmtConfigValue(v) {
+  return typeof v === "string" ? JSON.stringify(v) : String(v);
 }
 
 // ---------------------------------------------------------------------------
@@ -452,6 +715,229 @@ async function runOneDate(date, cfg) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Pi harness process orchestration (P4).
+// ---------------------------------------------------------------------------
+
+/** Count `.json` cache files directly under `dir` (used to observe response-cache writes
+ * across a pi run — a rough miss counter: a hit never adds a file, a miss always does). Never
+ * throws — returns 0 if `dir` does not exist yet. */
+function countCacheFiles(dir) {
+  try {
+    return readdirSync(dir).filter((f) => f.endsWith(".json")).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Spawn one pi invocation (priming or real). Mirrors `runPlayer`'s Windows shape exactly:
+ * `pi` resolves to a `.cmd` shim like `claude` does, so it needs the same `shell: true` +
+ * explicit-quoting treatment (Node's `shell: true` does not escape an args array for you on
+ * Windows — see `runPlayer`'s doc for the DEP0190 rationale, identical here); stdin is
+ * `"ignore"` (verified necessary live — pi holds a TTY handle and never exits with stdin
+ * inherited from a non-interactive spawn, the exact "stdin-NUL" gotcha the brief flagged to
+ * verify); a timer + `killTree` enforces `timeoutMs` the same way as the claude path.
+ *
+ * `args` must already be the final argv, including a real `--api-key` value — this function
+ * has no opinion on logging or redaction; that discipline lives entirely in the caller
+ * (`runOneDatePi`), which never passes `stdout`/`stderr` back without redacting first.
+ */
+function runPiProcess({ args, cwd, agentDir, timeoutMs }) {
+  return new Promise((resolvePromise) => {
+    const cmdLine = ["pi", ...args.map(winQuoteArg)].join(" ");
+    const child = spawn(cmdLine, {
+      cwd,
+      shell: true,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    child.stdout.on("data", (d) => (stdout += d.toString("utf8")));
+    child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child.pid);
+    }, timeoutMs);
+
+    child.on("close", (exitCode) => {
+      clearTimeout(timer);
+      resolvePromise({ stdout, stderr, exitCode, timedOut });
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      stderr += `\n[runner] spawn error: ${err.message}\n`;
+      resolvePromise({ stdout, stderr, exitCode: -1, timedOut });
+    });
+  });
+}
+
+/**
+ * Run one retrocast date T through the pi player harness (P4). Two pi invocations per date —
+ * see `PI_PRIME_TIMEOUT_MS` for why the first (priming) call exists; it is infrastructure,
+ * not a second "shot" at the task. Isolation, per date:
+ *   - `agentDir` = a fresh empty dir used as `PI_CODING_AGENT_DIR` (verified empirically that
+ *     this alone breaks the merge with this box's real `~/.pi/agent/mcp.json`, which mounts
+ *     serena/cortex-generic/forum/... — none of them reachable; see README).
+ *   - `playerCwd` = a fresh empty dir, never this repo (same rationale as the claude path:
+ *     an isolated cwd has no `.mcp.json`/`.pi/mcp.json` and no git section to leak framing
+ *     words from).
+ *   - `sessionDir` = where the real call's session transcript is written; copied out to the
+ *     run's out_dir as evidence before the temp dir is deleted.
+ *   - `dmConfigDir` = fresh per-date copy of the downstreams/tiermap files (same pattern as
+ *     the claude path).
+ *   - `DM_CACHE_DIR` is INTENTIONALLY NOT under the temp dir — see the field's own comment
+ *     below for why (persistent, shared-world cache, unlike the claude path's ephemeral one).
+ */
+async function runOneDatePi(date, cfg) {
+  log(`date ${date} (pi/${cfg.pi_provider}/${cfg.pi_model}): starting`);
+  const apiKeyEnvVar = `${cfg.pi_provider.toUpperCase()}_API_KEY`;
+  const apiKey = process.env[apiKeyEnvVar];
+  if (!apiKey) {
+    throw new Error(`pi harness requires ${apiKeyEnvVar} in the environment (never read from config)`);
+  }
+
+  const tmp = mkdtempSync(join(tmpdir(), "dm-retro-pi-"));
+  const agentDir = join(tmp, "agent");
+  const playerCwd = join(tmp, "cwd");
+  const sessionDir = join(tmp, "pi-sessions");
+  const dmConfigDir = join(tmp, "dmconfig");
+  mkdirSync(agentDir, { recursive: true });
+  mkdirSync(playerCwd, { recursive: true });
+  mkdirSync(sessionDir, { recursive: true });
+  mkdirSync(dmConfigDir, { recursive: true });
+
+  try {
+    const downstreamsSrc = resolve(REPO_ROOT, cfg.downstreams_file);
+    const tiermapSrc = resolve(REPO_ROOT, cfg.tiermap_file);
+    const downstreamsText = readFileSync(downstreamsSrc, "utf8");
+    const tiermapText = readFileSync(tiermapSrc, "utf8");
+    writeFileSync(join(dmConfigDir, "downstreams.json"), downstreamsText);
+    writeFileSync(join(dmConfigDir, "tiermap.json"), tiermapText);
+    const tiermap = JSON.parse(tiermapText);
+    const toolsAllowlist = buildPiToolsAllowlist(tiermap);
+
+    // Persistent, NOT temp-dir, NOT deleted at the end of this function — unlike the claude
+    // path's per-run ephemeral cache. The response cache is keyed sha256(tool, args,
+    // DM_ASOF), so identical calls hit across pi runs (and, in principle, across harnesses)
+    // pointed at the same directory. Default ".cache" (config field `pi_cache_dir`) is the
+    // repo's already-gitignored, documented default cache location (README "Environment
+    // variables" table) — deliberately reused rather than inventing a new path.
+    const dmCacheDir = resolve(REPO_ROOT, cfg.pi_cache_dir);
+    mkdirSync(dmCacheDir, { recursive: true });
+    const cacheFilesBefore = countCacheFiles(dmCacheDir);
+
+    const proxyEnv = {
+      DM_ASOF: date,
+      DM_CONFIG_DIR: dmConfigDir,
+      DM_CACHE_DIR: dmCacheDir,
+    };
+    if (process.env["DM_NATIVE_HTTP"]) {
+      proxyEnv.DM_NATIVE_HTTP = process.env["DM_NATIVE_HTTP"];
+    }
+
+    const mcpConfig = buildPiMcpConfig({ proxyBin: PROXY_BIN, proxyEnv });
+    writeFileSync(join(agentDir, "mcp.json"), JSON.stringify(mcpConfig, null, 2));
+
+    // Step 1: prime (see PI_PRIME_TIMEOUT_MS doc).
+    const primeArgs = buildPiPrimeArgs({ provider: cfg.pi_provider, model: cfg.pi_model, apiKey });
+    const primeResult = await runPiProcess({
+      args: primeArgs,
+      cwd: playerCwd,
+      agentDir,
+      timeoutMs: PI_PRIME_TIMEOUT_MS,
+    });
+    if (primeResult.exitCode !== 0 || primeResult.timedOut) {
+      log(
+        `date ${date}: WARNING priming call exit=${primeResult.exitCode} timedOut=${primeResult.timedOut} — ` +
+          `real call may get zero direct tools (falls back to whatever the adapter can register in time)`,
+      );
+    }
+
+    // Step 2: the real call.
+    const systemPrompt = buildPlayerPrompt({ date, instruments: cfg.instruments, horizonDays: cfg.horizon_days });
+    const userPrompt = buildPiUserPrompt();
+    const runArgs = buildPiRunArgs({
+      provider: cfg.pi_provider,
+      model: cfg.pi_model,
+      apiKey,
+      systemPrompt,
+      userPrompt,
+      toolsAllowlist,
+      sessionDir,
+    });
+    const startedAt = Date.now();
+    const runResult = await runPiProcess({
+      args: runArgs,
+      cwd: playerCwd,
+      agentDir,
+      timeoutMs: cfg.player_timeout_min * 60_000,
+    });
+    const durationMs = Date.now() - startedAt;
+
+    const lines = parseStreamJsonLines(runResult.stdout);
+    const resultText = extractPiFinalResultText(lines) ?? runResult.stdout;
+    const toolsCalled = extractPiToolInventory(lines);
+
+    let predictions = [];
+    let invalidCount = 0;
+    let parseError = null;
+    try {
+      const raw = extractPredictionsBlock(resultText);
+      const v = validatePredictions(raw, { horizonDays: cfg.horizon_days });
+      predictions = v.valid;
+      invalidCount = v.invalidCount;
+    } catch (err) {
+      parseError = err.message;
+    }
+
+    // Evidence: copy the real call's persisted session transcript(s) out of the temp dir
+    // before it is deleted below. `--no-session` was used for the priming call (no evidence
+    // value; it never sees the task), so only the real call's session(s) exist here.
+    const sessionFiles = [];
+    for (const name of readdirSync(sessionDir)) {
+      const text = readFileSync(join(sessionDir, name), "utf8");
+      sessionFiles.push({ name, text: redactSecret(text, apiKey) });
+    }
+
+    const cacheFilesAfter = countCacheFiles(dmCacheDir);
+
+    return {
+      date,
+      exitCode: runResult.exitCode,
+      timedOut: runResult.timedOut,
+      durationMs,
+      primeExitCode: primeResult.exitCode,
+      primeTimedOut: primeResult.timedOut,
+      toolsAllowlist,
+      toolsCalled,
+      mcpServersConfigured: Object.keys(mcpConfig.mcpServers),
+      numPredictionsParsed: predictions.length,
+      numInvalid: invalidCount,
+      parseError,
+      predictions,
+      systemPrompt: redactSecret(systemPrompt, apiKey),
+      userPrompt: redactSecret(userPrompt, apiKey),
+      primeArgsSafe: formatPiArgsForLog(redactArgsList(primeArgs, apiKey)),
+      runArgsSafe: formatPiArgsForLog(redactArgsList(runArgs, apiKey)),
+      rawStdout: redactSecret(runResult.stdout, apiKey),
+      rawStderr: redactSecret(runResult.stderr, apiKey),
+      primeRawStdout: redactSecret(primeResult.stdout, apiKey),
+      primeRawStderr: redactSecret(primeResult.stderr, apiKey),
+      sessionFiles,
+      cacheFilesBefore,
+      cacheFilesAfter,
+    };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 function parseArgs(argv) {
   let configPath = null;
   for (let i = 0; i < argv.length; i++) {
@@ -496,13 +982,78 @@ async function main() {
   const predictionsPath = join(outDir, "predictions.jsonl");
   writeFileSync(predictionsPath, "");
 
-  log(`run ${runid}: ${cfg.dates.length} date(s), model=${cfg.player_model}, instruments=${cfg.instruments.join(",")}`);
+  const playerLabel = cfg.player_harness === "pi" ? `${cfg.pi_provider}/${cfg.pi_model} via pi` : cfg.player_model;
+  log(
+    `run ${runid}: ${cfg.dates.length} date(s), harness=${cfg.player_harness}, player=${playerLabel}, ` +
+      `instruments=${cfg.instruments.join(",")}`,
+  );
 
   const startedAt = new Date().toISOString();
   const dateMetas = [];
   let anyDateEmpty = false;
 
   for (const date of cfg.dates) {
+    if (cfg.player_harness === "pi") {
+      const dm = await runOneDatePi(date, cfg);
+
+      const logPath = join(outDir, `player-${date}.log`);
+      const logText =
+        `date_asof=${date} player_harness=pi provider=${cfg.pi_provider} model=${cfg.pi_model}\n` +
+        `exit_code=${dm.exitCode} timed_out=${dm.timedOut} duration_ms=${dm.durationMs}\n` +
+        `prime_exit_code=${dm.primeExitCode} prime_timed_out=${dm.primeTimedOut}\n` +
+        `parsed=${dm.numPredictionsParsed} invalid=${dm.numInvalid} parse_error=${dm.parseError ?? "none"}\n` +
+        `tools_allowlist (authoritative, the --tools flag this runner passed)=${JSON.stringify(dm.toolsAllowlist)}\n` +
+        `tools_called (observed, from tool_execution_start events)=${JSON.stringify(dm.toolsCalled)}\n` +
+        `mcp_servers_configured (this run's entire mcp.json)=${JSON.stringify(dm.mcpServersConfigured)}\n` +
+        `cache_files_before=${dm.cacheFilesBefore} cache_files_after=${dm.cacheFilesAfter} ` +
+        `(delta=${dm.cacheFilesAfter - dm.cacheFilesBefore}; a hit never adds a file, a miss always does)\n` +
+        `--- PRIME invocation (key redacted) ---\npi ${dm.primeArgsSafe}\n` +
+        `--- REAL invocation (key redacted) ---\npi ${dm.runArgsSafe}\n` +
+        `--- SYSTEM PROMPT (the FULL --system-prompt replacement; the entire clock lie + task framing pi received) ---\n${dm.systemPrompt}\n` +
+        `--- USER PROMPT (the -p argument) ---\n${dm.userPrompt}\n` +
+        `--- PRIME STDOUT (raw --mode json, one JSON object per line) ---\n${dm.primeRawStdout}\n` +
+        `--- PRIME STDERR ---\n${dm.primeRawStderr}\n` +
+        `--- REAL STDOUT (raw --mode json, one JSON object per line) ---\n${dm.rawStdout}\n` +
+        `--- REAL STDERR ---\n${dm.rawStderr}\n`;
+      writeFileSync(logPath, logText);
+
+      for (const sf of dm.sessionFiles) {
+        writeFileSync(join(outDir, `pi-session-${date}-${sf.name}`), sf.text);
+      }
+
+      for (const p of dm.predictions) {
+        appendFileSync(predictionsPath, JSON.stringify({ date_asof: date, ...p }) + "\n");
+      }
+
+      if (dm.numPredictionsParsed === 0) {
+        anyDateEmpty = true;
+        log(`date ${date}: 0 parseable predictions (parse_error=${dm.parseError ?? "n/a"}) — recorded, moving on`);
+      } else {
+        log(`date ${date}: ${dm.numPredictionsParsed} prediction(s) parsed, tools_called=[${dm.toolsCalled.join(", ")}]`);
+      }
+
+      dateMetas.push({
+        date_asof: date,
+        player_harness: "pi",
+        exit_code: dm.exitCode,
+        timed_out: dm.timedOut,
+        duration_ms: dm.durationMs,
+        prime_exit_code: dm.primeExitCode,
+        prime_timed_out: dm.primeTimedOut,
+        num_predictions_parsed: dm.numPredictionsParsed,
+        num_invalid: dm.numInvalid,
+        parse_error: dm.parseError,
+        tools_allowlist: dm.toolsAllowlist,
+        tools_called: dm.toolsCalled,
+        mcp_servers_configured: dm.mcpServersConfigured,
+        cache_files_before: dm.cacheFilesBefore,
+        cache_files_after: dm.cacheFilesAfter,
+        player_log: `player-${date}.log`,
+        session_files: dm.sessionFiles.map((sf) => `pi-session-${date}-${sf.name}`),
+      });
+      continue;
+    }
+
     const dm = await runOneDate(date, cfg);
 
     const logPath = join(outDir, `player-${date}.log`);
@@ -528,6 +1079,7 @@ async function main() {
 
     dateMetas.push({
       date_asof: date,
+      player_harness: "claude",
       exit_code: dm.exitCode,
       timed_out: dm.timedOut,
       duration_ms: dm.durationMs,
