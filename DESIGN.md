@@ -29,6 +29,13 @@ a simulation" premise is not airtight on this harness. v0 stance: ACCEPTED + doc
 (b) pi as the player harness (its system prompt is fully ours), (c) player cwd isolation is already
 mandatory (repo-cwd ambient git context leaked framing words in early pilot runs).
 
+**RESOLVED 07.08.2026 (P4): option (b) verified — the leak is CLOSED on the pi lane.** With
+`--system-prompt` full replacement, the `--no-*` kill switches, and a bare `PI_CODING_AGENT_DIR`,
+the pi player's visible context contained zero real-date/real-env content (agent evidence chain +
+manager's independent grep over persisted session transcripts, both pilot dates). pi is the
+canonical leak-free player harness; option (a) is mooted. The claude lane's ambient tell remains
+documented and acceptable for same-harness comparative arms only.
+
 ## Tier taxonomy (from the 05.08 session — full version has 5 tiers; v0 implements 0–2)
 
 | Tier | Backing data | Strategy | v0? |
