@@ -17,6 +17,7 @@ import {
   parseStreamJsonLines,
   redactArgsList,
   redactSecret,
+  resolveCacheDir,
   validatePredictions,
   validateRetrocastConfig,
 } from "../scripts/run-retrocast.mjs";
@@ -223,6 +224,16 @@ describe("validateRetrocastConfig", () => {
     expect(cfg.pi_provider).toBe("deepseek");
     expect(cfg.pi_model).toBe("deepseek-v4-flash");
     expect(cfg.pi_cache_dir).toBe(".cache");
+  });
+
+  it("defaults cache_dir to .cache (persistent, shared world — item 4b)", () => {
+    const cfg = validateRetrocastConfig(base);
+    expect(cfg.cache_dir).toBe(".cache");
+  });
+
+  it("respects an explicit cache_dir override, including the ephemeral sentinel", () => {
+    expect(validateRetrocastConfig({ ...base, cache_dir: ".cache-custom" }).cache_dir).toBe(".cache-custom");
+    expect(validateRetrocastConfig({ ...base, cache_dir: "ephemeral" }).cache_dir).toBe("ephemeral");
   });
 
   it("accepts player_harness: pi", () => {

@@ -496,6 +496,15 @@ export function validateRetrocastConfig(raw) {
     typeof raw["pi_model"] === "string" && raw["pi_model"].length > 0 ? raw["pi_model"] : "deepseek-v4-flash";
   const piCacheDir =
     typeof raw["pi_cache_dir"] === "string" && raw["pi_cache_dir"].length > 0 ? raw["pi_cache_dir"] : ".cache";
+  // cache_dir (P5, item 4b): the claude path's response-cache location. Default
+  // ".cache" is the SAME default as pi_cache_dir above and the repo's documented
+  // DM_CACHE_DIR default — persistent, shared-world by default, unlike the
+  // ephemeral-only behavior this runner had before P5 (see README "Cache sharing").
+  // The literal string "ephemeral" opts back into the old per-run temp-dir behavior
+  // (mkdtemp'd, deleted at the end of every date) for an experiment that wants an
+  // isolated world instead of a shared one.
+  const cacheDir =
+    typeof raw["cache_dir"] === "string" && raw["cache_dir"].length > 0 ? raw["cache_dir"] : ".cache";
   return {
     dates,
     player_model: playerModel,
@@ -509,7 +518,20 @@ export function validateRetrocastConfig(raw) {
     pi_provider: piProvider,
     pi_model: piModel,
     pi_cache_dir: piCacheDir,
+    cache_dir: cacheDir,
   };
+}
+
+/**
+ * Resolve the claude path's response-cache directory for one retrocast date. Pure
+ * (repoRoot/tmpDir passed in rather than read from module state) so it is unit-
+ * testable offline without touching the filesystem. `"ephemeral"` -> a subdirectory
+ * of the per-date temp dir (deleted with it at the end of the run, old behavior);
+ * anything else -> resolved against `repoRoot`, persistent, never deleted by this
+ * runner (the same "shared world" semantics as `pi_cache_dir` — see README).
+ */
+export function resolveCacheDir({ cacheDir, repoRoot, tmpDir }) {
+  return cacheDir === "ephemeral" ? join(tmpDir, "cache") : resolve(repoRoot, cacheDir);
 }
 
 function fmtConfigValue(v) {
@@ -624,11 +646,14 @@ async function runOneDate(date, cfg) {
   log(`date ${date}: starting`);
   const tmp = mkdtempSync(join(tmpdir(), "dm-retro-"));
   const proxyConfigDir = join(tmp, "config");
-  const proxyCacheDir = join(tmp, "cache");
   const playerCwd = join(tmp, "cwd");
   mkdirSync(proxyConfigDir, { recursive: true });
-  mkdirSync(proxyCacheDir, { recursive: true });
   mkdirSync(playerCwd, { recursive: true });
+  // See resolveCacheDir (item 4b): "ephemeral" stays inside `tmp` (deleted below with
+  // everything else); any other value is persistent and lives OUTSIDE `tmp` on
+  // purpose, so the `finally` block's rmSync(tmp) never touches it.
+  const proxyCacheDir = resolveCacheDir({ cacheDir: cfg.cache_dir, repoRoot: REPO_ROOT, tmpDir: tmp });
+  mkdirSync(proxyCacheDir, { recursive: true });
 
   try {
     const downstreamsSrc = resolve(REPO_ROOT, cfg.downstreams_file);
