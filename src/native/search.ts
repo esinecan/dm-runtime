@@ -29,6 +29,18 @@ const FRESHNESS_START = "2000-01-01";
  *    that surfaces documents in an order shaped by outcomes after T is a real, subtler
  *    leak channel this tool does not and cannot close — only requery-bounded document
  *    dates are enforced here.
+ *  - SECOND residual leak, found live during the P5 smoke test (not hypothetical):
+ *    a result's own `description`/snippet text can itself carry a bare month-day
+ *    fragment with NO year — e.g. a finviz snippet returned "Aug 04, 11:15 AM..."
+ *    while that same result's `page_age` was safely 2026-05-26, T was 2026-06-07 —
+ *    almost certainly a live/dynamic ticker element on the crawled page bleeding
+ *    into the indexed snippet text, independent of the page's own crawl-age
+ *    metadata. The outbound scrubber only redacts UNAMBIGUOUS dates (every pattern
+ *    but bare ISO/dotted/slashed requires an explicit 4-digit year); a year-less
+ *    fragment cannot be safely disambiguated by a regex scrubber without also
+ *    mass-redacting ordinary date mentions from past years ("August 4th we shipped
+ *    ..."). Accepted for v0/v1 on the same basis as the ranking leak above — see
+ *    README.md "Search (dm_search)" for the live example.
  *  - Failures (non-200, malformed JSON, network error) are a flat period-authentic
  *    "search unavailable" — no leak words, no mention of Brave/API/keys in any
  *    player-visible string.

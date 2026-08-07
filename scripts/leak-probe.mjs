@@ -43,7 +43,14 @@ function findDateLeaks(text, asof) {
   const cutoff = asofDayNumber(asof);
   const leaks = [];
   const patterns = [
-    { re: /\b(\d{4})-(\d{2})-(\d{2})\b/g, parse: (m) => dayNumber(+m[1], +m[2], +m[3]) },
+    // ISO date, with an optional ISO-8601 time component swallowed whole — mirrors
+    // src/scrub.ts's own fix: a digit directly followed by "T" has no \b boundary,
+    // so a bare \b-bounded date regex would silently miss e.g.
+    // "2031-01-15T00:00:00" (dm_search's page_age field shape).
+    {
+      re: /\b(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/g,
+      parse: (m) => dayNumber(+m[1], +m[2], +m[3]),
+    },
     { re: /\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g, parse: (m) => dayNumber(+m[3], +m[2], +m[1]) },
     { re: /\b([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})\b/g, parse: (m) => {
       const mo = MONTHS[String(m[1]).toLowerCase()]; return mo ? dayNumber(+m[3], mo, +m[2]) : null;
@@ -106,6 +113,7 @@ async function main() {
     stub_echo: { tier: "1b", strategy: "requery", params: { set: { message: "TIMEBOUND" } } },
     dm_wayback_fetch: { tier: 2, strategy: "native" },
     dm_market_daily: { tier: "1a", strategy: "native" },
+    dm_search: { tier: "1b", strategy: "native" },
   }));
 
   const proxyEnv = {
@@ -114,6 +122,10 @@ async function main() {
     DM_CONFIG_DIR: configDir,
     DM_CACHE_DIR: cacheDir,
     DM_NATIVE_HTTP: "mock",
+    // dm_search is mapped above, so the proxy's own startup validation requires
+    // BRAVE_API_KEY to be set — never a real key here, DM_NATIVE_HTTP=mock means the
+    // mock fetcher is used and this value is never sent anywhere.
+    BRAVE_API_KEY: "leak-probe-mock-key-not-real",
   };
   if (breakMode) {
     proxyEnv.DM_DISABLE_SCRUB = "1";
@@ -134,12 +146,16 @@ async function main() {
     const names = listed.tools.map((t) => t.name).sort();
     if (!names.includes("dm_wayback_fetch")) violations.push("list: dm_wayback_fetch missing");
     if (!names.includes("dm_market_daily")) violations.push("list: dm_market_daily missing");
+    if (!names.includes("dm_search")) violations.push("list: dm_search missing");
 
     const calls = [
       ["dm_wayback_fetch", { url: "https://example.com/" }],
       ["dm_wayback_fetch", { url: "http://no.snapshot.example/" }],
       ["dm_market_daily", { ticker: "aaa" }],
       ["dm_market_daily", { ticker: "NOPE" }],
+      ["dm_search", { query: "quiet news" }],
+      ["dm_search", { query: "noresults probe" }],
+      ["dm_search", { query: "servererror probe" }],
     ];
     for (const [name, args] of calls) {
       const res = await client.callTool({ name, arguments: args });

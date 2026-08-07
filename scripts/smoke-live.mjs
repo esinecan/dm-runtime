@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// dm-runtime live smoke check. Hits the REAL Wayback Machine CDX + snapshot and the
-// REAL Yahoo Finance v8 chart API for one hardcoded case each, prints the
-// (scrubbed-shape) result, and exits 0 on success. This is NOT part of `npm test` (it
-// needs network) and may fail without connectivity — that is expected.
+// dm-runtime live smoke check. Hits the REAL Wayback Machine CDX + snapshot, the REAL
+// Yahoo Finance v8 chart API, and (if BRAVE_API_KEY is set) the REAL Brave Search API
+// for one hardcoded case each, prints the (scrubbed-shape) result, and exits 0 on
+// success. This is NOT part of `npm test` (it needs network, and dm_search needs a
+// key) and may fail without connectivity/a key — that is expected; the dm_search
+// section is skipped rather than failed when no key is present.
 
 import { createFetcher } from "../dist/native/http.js";
 import { createNativeTools } from "../dist/native/index.js";
@@ -20,7 +22,8 @@ function resultText(r) {
 async function main() {
   const asof = process.env.DM_ASOF || defaultAsof();
   const fetcher = createFetcher({ ...process.env, DM_NATIVE_HTTP: undefined });
-  const [wayback, market] = createNativeTools(fetcher);
+  const braveApiKey = process.env.BRAVE_API_KEY;
+  const [wayback, market, search] = createNativeTools(fetcher, { braveApiKey });
 
   console.log(`smoke:live asof=${asof} (network required)`);
 
@@ -38,6 +41,18 @@ async function main() {
     console.log(resultText(res));
   } catch (err) {
     console.error(`market fetch failed: ${err?.message || err}`);
+  }
+
+  console.log("\n--- dm_search(\"Apple AAPL stock\", count=5) ---");
+  if (!braveApiKey) {
+    console.error("skipped: BRAVE_API_KEY not set in the environment");
+  } else {
+    try {
+      const res = await search.execute({ query: "Apple AAPL stock", count: 5 }, { asof });
+      console.log(resultText(res));
+    } catch (err) {
+      console.error(`search failed: ${err?.message || err}`);
+    }
   }
 }
 

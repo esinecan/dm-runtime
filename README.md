@@ -6,16 +6,19 @@ exposes built-in native tools, and gates every call through a per-tool **tier ma
 plus a response cache and an outbound scrubber. It refuses to start unless a frozen
 date `DM_ASOF` is set.
 
-**P1 (passthrough skeleton)**, **P2 (the freeze layer)**, **P3 (runner + scorer)**, and
-**P4 (pi player harness)** are implemented here. P2 adds: the `requery` and `resource`
-strategies, the native `dm_wayback_fetch` / `dm_market_daily` tools, the outbound
-scrubber, and the `leak-probe` adversarial check. P3 adds: a runner that spawns a
-CONTAINED headless player per retrocast date and a scorer that resolves its predictions
-against real market data. P4 adds a second player harness (**pi**, run
+**P1 (passthrough skeleton)**, **P2 (the freeze layer)**, **P3 (runner + scorer)**,
+**P4 (pi player harness)**, and **P5 (search)** are implemented here. P2 adds: the
+`requery` and `resource` strategies, the native `dm_wayback_fetch` / `dm_market_daily`
+tools, the outbound scrubber, and the `leak-probe` adversarial check. P3 adds: a runner
+that spawns a CONTAINED headless player per retrocast date and a scorer that resolves
+its predictions against real market data. P4 adds a second player harness (**pi**, run
 `deepseek-v4-flash`) alongside claude — the portability proof for the MCP-in-the-middle
 claim, and a test of whether the "harness-ambient leakage" third leak category
 (see DESIGN.md) can be closed outright on a harness with a fully replaceable system
-prompt. See `DESIGN.md` for the why and the full v0/v1 roadmap.
+prompt. P5 adds a third native tool, `dm_search` (Brave Search API, freshness-bounded),
+completing the v0 three-tool surface, plus a persistent shared-world cache for the
+claude retrocast path (previously pi-only). See `DESIGN.md` for the why and the full
+v0/v1 roadmap.
 
 ## Requirements
 
@@ -49,13 +52,14 @@ are the loaded config; their schema is documented in [`config/README.md`](config
 | `DM_CACHE_DIR`     | `.cache`  | Where the response cache files are written (gitignored).                  |
 | `DM_NATIVE_HTTP`   | unset     | Set to `mock` to serve offline, period-safe fixtures instead of network.  |
 | `DM_DISABLE_SCRUB` | unset     | DEBUG ONLY. Disables the outbound scrubber (used by `leak-probe` break).  |
+| `BRAVE_API_KEY`    | required iff `dm_search` is mapped | Brave Search API key, sent only as the `X-Subscription-Token` header. The proxy refuses to start if `dm_search` is in the tiermap and this is absent; unneeded (and not required) otherwise. |
 
 ## How it works
 
 ```
 client (MCP) --stdio--> dm-proxy (this server)
                           ├─ mounts each downstream as an MCP client, re-exposes <ns>_<tool>
-                          ├─ registers native dm_wayback_fetch / dm_market_daily (no child proc)
+                          ├─ registers native dm_wayback_fetch / dm_market_daily / dm_search (no child proc)
                           ├─ tier map gates every call (passthrough|requery|resource|deny|native)
                           ├─ scrubber strips dates > T + archive URL wrappers from every result
                           └─ .cache/<sha256>.json (scrubbed result, per date)
@@ -101,9 +105,40 @@ client (MCP) --stdio--> dm-proxy (this server)
   is never read — only `timestamp[]` and `indicators.quote[0]` are parsed. Ticker is
   normalized (trim + uppercase). An unknown symbol, non-200 response, or malformed
   JSON returns a period-authentic `no data for symbol` error.
+- **`dm_search({ query, count? })`** (tier 1b, P5) — calls the Brave Search API
+  directly (`https://api.search.brave.com/res/v1/web/search`), bounded with
+  `freshness=2000-01-01to<DM_ASOF>` so every result is dated at or before T by
+  construction. `count` defaults to 10, clamped to a max of 20. The API key is read
+  from `BRAVE_API_KEY` at construction time and sent only as the
+  `X-Subscription-Token` header — never the URL, never logged, never cached. Output is
+  a hard field allowlist: `{ results: [{ title, url, snippet, date }] }` — `snippet`
+  comes from the API's `description` field, `date` from `page_age` (falling back to
+  `age`); nothing else from the response passes through, in particular never the
+  top-level `query` object (which echoes/alters the search terms — a present-day
+  context vector in its own right). Non-200, malformed JSON, or a network error return
+  a flat `search unavailable` period-authentic error — no mention of Brave, API, or
+  keys in any player-visible string. **Startup requirement**: if `dm_search` is mapped
+  in the tiermap, `BRAVE_API_KEY` must be set or the proxy exits nonzero immediately
+  (fail loud, never a silent mid-eval degrade).
+  **Dropped route (07.08 recon):** v0 originally planned to route search through the
+  box's brave-search MCP server as a downstream under a `requery` strategy. Recon
+  killed that — that downstream's tool schema exposes only `query`/`count`/`offset`,
+  no freshness argument to bind a `requery` override to. The Brave HTTP API itself DOES
+  honor a `freshness` range directly (verified live 07.08 with the box's key), so
+  `dm_search` is native and calls it directly instead.
+  **Residual leaks, both accepted for v0/v1 (tier 1b, per DESIGN.md)**: (1) result
+  RANKING is today's ranker even though every document it ranks is date-bounded; (2)
+  found live during the P5 smoke test — a result's own snippet text can carry a
+  year-less month-day fragment (e.g. a finviz snippet read `"Aug 04, 11:15 AM..."`
+  while that same result's `page_age` was a safe `2026-05-26`, T was `2026-06-07`),
+  almost certainly a live/dynamic page element bleeding into the indexed snippet
+  independent of the page's own crawl-age. The scrubber only redacts unambiguous
+  dates (every pattern but bare ISO/dotted/slashed requires an explicit 4-digit year);
+  redacting year-less fragments would also mass-redact ordinary past-year mentions, so
+  it is left alone — see `src/native/search.ts` for the full note.
 
-Both native tools take their HTTP fetcher by construction (config injection), so unit
-tests run fully offline against recorded fixture payloads.
+Native tools take their HTTP fetcher by construction (config injection), so unit tests
+run fully offline against recorded fixture payloads.
 
 ### Scrubber
 
@@ -126,17 +161,24 @@ defence.
   tools with injected mock fetchers.
 - `npm run leak-probe` — adversarial: spawns the built proxy, connects as an MCP
   client over stdio, and drives a battery through the MCP surface (list tools, call
-  each native tool with probing inputs, hit a fail-closed path, verify a `requery`
-  override). Asserts on every result: no date after `DM_ASOF` survives, no
-  `archive.org` substring, no `[dm-runtime]` internals, unmapped call fails closed,
-  and the requery override actually overwrote a player-supplied arg. Runs offline via
-  `DM_NATIVE_HTTP=mock`. Exit 0 = the capsule holds; nonzero = a named violation.
-  Set `DM_LEAK_PROBE_BREAK=1` to demonstrate detection: the mock emits leaky payloads
-  and the proxy starts with `DM_DISABLE_SCRUB=1`, so a post-T date and an
-  `archive.org` URL survive — the probe then exits nonzero naming them.
-- `npm run smoke:live` — hits the REAL Wayback CDX + snapshot and the REAL Yahoo
-  Finance v8 chart API for one hardcoded case each and prints results. **Not** part of
-  `npm test`; it needs network and may fail without it.
+  each native tool — including `dm_search`, with a normal query, an empty-results
+  probe, and a server-error probe — with probing inputs, hit a fail-closed path,
+  verify a `requery` override). Asserts on every result: no date after `DM_ASOF`
+  survives (including ISO-8601-datetime-shaped dates like `dm_search`'s `page_age`
+  field), no `archive.org` substring, no `[dm-runtime]` internals, unmapped call
+  fails closed, and the requery override actually overwrote a player-supplied arg.
+  Runs offline via `DM_NATIVE_HTTP=mock` (with a non-real `BRAVE_API_KEY` so the
+  proxy's own startup check is satisfied — mock mode never sends it anywhere). Exit
+  0 = the capsule holds; nonzero = a named violation. Set `DM_LEAK_PROBE_BREAK=1` to
+  demonstrate detection: the mock emits leaky payloads (including a `dm_search`
+  result whose `page_age` is a future ISO-8601 datetime) and the proxy starts with
+  `DM_DISABLE_SCRUB=1`, so the post-T dates and the `archive.org` URL survive — the
+  probe then exits nonzero naming them.
+- `npm run smoke:live` — hits the REAL Wayback CDX + snapshot, the REAL Yahoo Finance
+  v8 chart API, and (if `BRAVE_API_KEY` is set) the REAL Brave Search API for one
+  hardcoded case each and prints results. **Not** part of `npm test`; it needs network
+  (and a key for the search section, which is skipped rather than failed without one)
+  and may fail without connectivity.
 
 ### Test coverage
 
@@ -151,6 +193,19 @@ incl. boundary; redact > T incl. boundary+1; wayback URL stripping), scrubbed-be
 cache, and malformed-params startup failures naming the key (resource missing
 `nativeTool`, requery non-string `set` value). Native-tool happy/failure paths and the
 scrubber are unit-tested directly with mocked HTTP.
+
+P5 adds (`test/search.test.ts` + `test/proxy.test.ts` additions): `dm_search`'s
+freshness param shape (`to<DM_ASOF>`), count clamping (default 10, max 20, min 1), the
+API key traveling only as the `X-Subscription-Token` header (never the URL), the exact
+`{results:[{title,url,snippet,date}]}` output shape with API/query metadata proven
+absent, the `page_age`-over-`age` fallback, non-200/malformed-JSON/network-error all
+mapping to the same `search unavailable` period-authentic error, missing-query
+rejection without ever calling the fetcher, proxy-level startup fail-loud when
+`dm_search` is mapped without `BRAVE_API_KEY` (and clean startup both when the key is
+present and when the tool is simply unmapped), and scrubbed-before-cache for search
+results specifically. Also adds a scrubber regression case for ISO-8601 datetime
+strings (`test/scrub.test.ts`) — see "Native tools" above for the live-found bug this
+closes.
 
 ## Running a retrocast
 
@@ -175,8 +230,11 @@ needs to see *past* T to grade a prediction.
 
 `downstreams_file` / `tiermap_file` are optional overrides (default
 `config/pilot-downstreams.json` / `config/pilot-tiermap.json` — an empty downstream
-list plus a tiermap mapping just the two native `dm_` tools, i.e. native-tools-only,
-which is what the pilot uses).
+list plus a tiermap mapping the three native `dm_` tools, i.e. native-tools-only,
+which is what the pilot uses; running the pilot therefore requires `BRAVE_API_KEY` in
+the runner's own environment, same as any other `dm_search`-mapped run). `cache_dir`
+is an optional override (default `.cache`, or the literal string `"ephemeral"` — see
+"Shared world: response-cache semantics" below).
 
 ### Runner
 
@@ -508,6 +566,17 @@ separate pi processes pointed at the same directory — the "shared world" prope
 describes, just demonstrated pi-to-pi rather than pi-to-claude since the claude side of
 that specific comparison no longer had anything on disk to hit.
 
+**UNIFIED in P5 (item 4b):** the claude path now defaults to the identical persistent
+`.cache` directory via a new `cache_dir` config knob (default `.cache`, same location
+and default as `pi_cache_dir` above), instead of the ephemeral per-run temp cache
+described in the paragraph above. The cache key is `sha256(tool, args, DM_ASOF)` with
+no harness component in it, so a claude-harness run and a pi-harness run pointed at the
+same `cache_dir`/`pi_cache_dir` for the same date literally share observations — call
+one arm first and the other's matching `(tool, args, DM_ASOF)` calls are cache hits,
+never touching the network. Set `cache_dir: "ephemeral"` in a run config to opt back
+into the old isolated-per-run temp-dir behavior (deleted at the end of every date) for
+an experiment that specifically wants isolated worlds instead of a shared one.
+
 ### `--api-key` bug and key-handling discipline
 
 Confirmed live, matching the brief exactly: without an explicit `--api-key`, pi sends the
@@ -545,7 +614,8 @@ See [`config/README.md`](config/README.md) for the full schema (including `reque
 {
   "stub_echo":        { "tier": 0,    "strategy": "passthrough" },
   "dm_wayback_fetch": { "tier": 2,    "strategy": "native" },
-  "dm_market_daily":  { "tier": "1a", "strategy": "native" }
+  "dm_market_daily":  { "tier": "1a", "strategy": "native" },
+  "dm_search":        { "tier": "1b", "strategy": "native" }
 }
 ```
 
@@ -563,15 +633,17 @@ turn spawns whatever downstreams you declared. Example mounting the in-repo buil
       "env": {
         "DM_ASOF": "2026-06-02",
         "DM_CONFIG_DIR": "/absolute/path/to/dm-runtime/config",
-        "DM_CACHE_DIR": "/absolute/path/to/dm-runtime/.cache"
+        "DM_CACHE_DIR": "/absolute/path/to/dm-runtime/.cache",
+        "BRAVE_API_KEY": "<only needed if dm_search is in the tiermap>"
       }
     }
   }
 }
 ```
 
-For real use, point `config/downstreams.json` at the downstreams you want to freeze
-(e.g. a brave-search server) and classify each exposed tool in `config/tiermap.json`.
+For real use, point `config/downstreams.json` at the downstreams you want to freeze and
+classify each exposed tool in `config/tiermap.json`; `dm_search` needs no downstream
+entry (it is native) but does need `BRAVE_API_KEY` set wherever the proxy runs.
 
 ## Project layout
 
@@ -586,32 +658,35 @@ src/
   scrub.ts            outbound scrubber: dates > T, archive URL wrappers, HTTP-dates
   log.ts              stderr-only logger (stdout is the MCP transport)
   native/
-    types.ts          NativeTool interface, Fetcher type, periodError helper
+    types.ts          NativeTool interface, Fetcher type, FetchInit (header passthrough), periodError helper
     http.ts           real fetcher + DM_NATIVE_HTTP=mock fixture fetcher (+ leak-probe break)
     wayback.ts        dm_wayback_fetch: CDX nearest-snapshot, id_ fetch, text extraction
     market.ts         dm_market_daily: Yahoo v8 chart API parse, truncate at T, lookback window
+    search.ts         dm_search: Brave Search API, freshness-bounded, field-allowlisted output
     index.ts          native tool registry helpers (dm_ namespace)
 test/
   fixtures/stub-server.ts   tiny MCP stdio server (echo, add) + call counter
   proxy.test.ts             the end-to-end acceptance suite (spawns proxy + stub)
-  scrub.test.ts             scrubber unit cases (keep <= T, redact > T, archive stripping)
+  scrub.test.ts             scrubber unit cases (keep <= T, redact > T, archive stripping, ISO-8601 datetime)
   native.test.ts            wayback_fetch / market_daily with mocked HTTP, fully offline
+  search.test.ts            dm_search with mocked HTTP: freshness/count/key-header, output allowlist, failures
   retrocast-runner.test.ts  prompt/prediction-parsing/config-validation pure functions, offline
                              (both harnesses: claude AND pi command/arg/output-parsing helpers)
   retrocast-scorer.test.ts  chart parsing, resolution + Brier math, report rendering, offline
 scripts/
   leak-probe.mjs        adversarial MCP client that drives the proxy and asserts no leaks
-  smoke-live.mjs        live Wayback + Yahoo smoke (network required; not in npm test)
-  run-retrocast.mjs      P3 runner + P4 pi harness: spawns a contained player per date
-                          (claude -p, or pi via pi-mcp-adapter with a prime-then-run step),
-                          collects predictions
+                         (incl. dm_search: normal/empty-results/server-error probes)
+  smoke-live.mjs        live Wayback + Yahoo + (if keyed) Brave smoke (network required; not in npm test)
+  run-retrocast.mjs      P3 runner + P4 pi harness + P5 cache_dir knob: spawns a contained
+                          player per date (claude -p, or pi via pi-mcp-adapter with a
+                          prime-then-run step), collects predictions
   score-retrocast.mjs    P3 scorer: resolves predictions against real market data, writes report.md
 config/
   downstreams.json          example (mounts the stub)
-  tiermap.json               example (passthrough stub + native dm tools)
-  pilot-downstreams.json    P3/P4 pilot: empty downstream list (native tools only)
-  pilot-tiermap.json         P3/P4 pilot: maps just the two native dm_ tools
-  retrocast.example.json    P3 runner config example (claude/haiku)
+  tiermap.json               example (passthrough stub + native dm tools, incl. dm_search)
+  pilot-downstreams.json    P3/P4/P5 pilot: empty downstream list (native tools only)
+  pilot-tiermap.json         P3/P4/P5 pilot: maps the three native dm_ tools
+  retrocast.example.json    P3/P5 runner config example (claude/haiku)
   retrocast-pi.example.json P4 runner config example (pi/deepseek-v4-flash)
   README.md                  config schema reference (strategies, native, params)
 runs/
