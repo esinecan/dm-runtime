@@ -13,6 +13,10 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
  *  (b) `web.archive.org/web/<ts>/` (and `archive.org`) wrappers are stripped, leaving
  *      the original URL.
  *  (c) RFC 1123 / HTTP-date strings after T are redacted.
+ *  (d) optional, dm_search-only (`ScrubOptions.redactYearlessMonthDay`): bare
+ *      month-day fragments with no year ("June 9", "9 June"), interpreted in T's
+ *      calendar year and redacted when strictly after T. OFF by default because
+ *      the same-year reading is only sound for freshness-bounded search output.
  *
  * Conservative by design: when a date string is ambiguous (locale), it is redacted if
  * ANY plausible reading falls after T. Over-redaction is cosmetic; under-redaction is
@@ -20,12 +24,32 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
  */
 export const REDACTION = "[\u2026]";
 
+/** Options controlling the scrubber's optional rules. */
+export interface ScrubOptions {
+  /**
+   * Redact YEAR-LESS month-day fragments ("June 9", "Jun 9", "June 9th", "9 June")
+   * when the month-day, interpreted in T's calendar year, is strictly after T's
+   * month-day. OFF by default — only `dm_search` opts in (see src/proxy.ts): its
+   * snippets are freshness-bounded to <= T, so a year-less month-day there is
+   * overwhelmingly same-year material, and the one dangerous class found in P5 (a
+   * post-T event report phrased as a bare "Aug 04..." month-day) must die. Other
+   * tools' payloads may legitimately mention month-days of any year ("August 4th
+   * we shipped") and keep the old behavior byte-identical.
+   */
+  redactYearlessMonthDay?: boolean;
+}
+
 const MONTHS: Record<string, number> = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
   jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
   january: 1, february: 2, march: 3, april: 4, june: 6,
   july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
 };
+
+/** Calendar year of a YYYYMMDD day number. */
+function yearOf(dayNumber: number): number {
+  return Math.floor(dayNumber / 10_000);
+}
 
 /** Integer YYYYMMDD used for calendar-day comparison. */
 function dayNumber(year: number, month1: number, day: number): number | null {
@@ -92,7 +116,7 @@ export function stripWaybackWrappers(text: string): string {
   return out;
 }
 
-export function scrubText(text: string, asof: string): string {
+export function scrubText(text: string, asof: string, options: ScrubOptions = {}): string {
   const cutoff = asofDayNumber(asof);
   let out = stripWaybackWrappers(text);
 
@@ -166,6 +190,34 @@ export function scrubText(text: string, asof: string): string {
     cutoff,
   );
 
+  // (d) Year-less month-day fragments — dm_search-only (see ScrubOptions): "June 9",
+  // "Jun 9", "June 9th", "9 June", "9th June". Interpreted in T's calendar year,
+  // redacted only when strictly after T's month-day. A day directly followed by a
+  // 4-digit year (optionally comma-separated) is never touched here — the
+  // year-bearing rules above own those, and re-interpreting them in T's year would
+  // redact fully-dated past events ("June 9, 2025"). Runs last, after every
+  // year-bearing pattern has already consumed (or kept) its matches.
+  if (options.redactYearlessMonthDay === true) {
+    out = redact(
+      out,
+      /\b([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?(?!\s*,?\s*\d{4})\b/g,
+      (g) => {
+        const month = MONTHS[String(g[0] ?? "").toLowerCase()];
+        return month === undefined ? null : dayNumber(yearOf(cutoff), month, Number(g[1]));
+      },
+      cutoff,
+    );
+    out = redact(
+      out,
+      /\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})(?!\s*,?\s*\d{4})\b/g,
+      (g) => {
+        const month = MONTHS[String(g[1] ?? "").toLowerCase()];
+        return month === undefined ? null : dayNumber(yearOf(cutoff), month, Number(g[0]));
+      },
+      cutoff,
+    );
+  }
+
   return out;
 }
 
@@ -173,14 +225,18 @@ export function scrubText(text: string, asof: string): string {
  * Scrub every text block of a CallToolResult. Returns a shallow-cloned result so the
  * cached/original objects are not mutated. Non-text blocks pass through unchanged.
  */
-export function scrubResult(result: CallToolResult, asof: string): CallToolResult {
+export function scrubResult(
+  result: CallToolResult,
+  asof: string,
+  options: ScrubOptions = {},
+): CallToolResult {
   if (!result || !Array.isArray(result.content)) {
     return result;
   }
   const content = result.content.map((block) => {
     if (block !== null && typeof block === "object" && block.type === "text" && typeof (block as { text?: unknown }).text === "string") {
       const textBlock = block as { type: "text"; text: string };
-      return { ...textBlock, text: scrubText(textBlock.text, asof) };
+      return { ...textBlock, text: scrubText(textBlock.text, asof, options) };
     }
     return block;
   });

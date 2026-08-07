@@ -18,6 +18,7 @@ import { ResponseCache } from "./cache.js";
 import type { DownstreamEntry, TierEntry, TierMap } from "./config.js";
 import { log } from "./log.js";
 import { scrubResult } from "./scrub.js";
+import type { ScrubOptions } from "./scrub.js";
 import type { NativeExecContext, NativeTool } from "./native/types.js";
 import { nativeExposedName } from "./native/index.js";
 
@@ -232,7 +233,14 @@ export class DmProxy {
     }
 
     if (this.scrubEnabled) {
-      result = scrubResult(result, this.options.asof);
+      // Year-less month-day redaction is dm_search-only (see ScrubOptions): its
+      // snippets are freshness-bounded to <= T, so a bare "June 9" there is
+      // same-year material and a post-T reading is a leak; other tools' payloads
+      // may legitimately mention month-days of any year and keep old behavior.
+      const scrubOptions: ScrubOptions = {
+        redactYearlessMonthDay: tool.exposedName === "dm_search",
+      };
+      result = scrubResult(result, this.options.asof, scrubOptions);
     }
     if (cacheable) {
       // Cache the already-scrubbed result so cache hits never re-leak.

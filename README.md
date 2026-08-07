@@ -129,16 +129,19 @@ client (MCP) --stdio--> dm-proxy (this server)
   no freshness argument to bind a `requery` override to. The Brave HTTP API itself DOES
   honor a `freshness` range directly (verified live 07.08 with the box's key), so
   `dm_search` is native and calls it directly instead.
-  **Residual leaks, both accepted for v0/v1 (tier 1b, per DESIGN.md)**: (1) result
-  RANKING is today's ranker even though every document it ranks is date-bounded; (2)
+  **Residual leaks, tier 1b (per DESIGN.md)**: (1) result RANKING is today's ranker
+  even though every document it ranks is date-bounded — accepted for v0/v1; (2)
   found live during the P5 smoke test — a result's own snippet text can carry a
   year-less month-day fragment (e.g. a finviz snippet read `"Aug 04, 11:15 AM..."`
   while that same result's `page_age` was a safe `2026-05-26`, T was `2026-06-07`),
   almost certainly a live/dynamic page element bleeding into the indexed snippet
-  independent of the page's own crawl-age. The scrubber only redacts unambiguous
-  dates (every pattern but bare ISO/dotted/slashed requires an explicit 4-digit year);
-  redacting year-less fragments would also mass-redact ordinary past-year mentions, so
-  it is left alone — see `src/native/search.ts` for the full note.
+  independent of the page's own crawl-age. **CLOSED in P6**: the scrubber now
+  redacts year-less month-day fragments ("June 9", "9 June", ordinals) interpreted
+  in T's calendar year when strictly after T, gated behind the `redactYearlessMonthDay`
+  scrub option that the proxy enables for `dm_search` output ONLY — snippets there
+  are freshness-bounded to <= T, so the same-year reading is sound, while other
+  tools' payloads (which may legitimately mention month-days of any year) keep
+  byte-identical behavior — see `src/scrub.ts` for the full note.
 
 Native tools take their HTTP fetcher by construction (config injection), so unit tests
 run fully offline against recorded fixture payloads.
@@ -678,6 +681,15 @@ player's own prediction theses cite these scheduled events directly (e.g. the AA
 2026-06-02 thesis: *"WWDC 2026 (June 8-12) serves as a key AI positioning catalyst"*),
 which is exactly the kind of period-authentic anticipatory reasoning the capsule is
 supposed to allow, not a leak of the eval framing.
+
+**P6 closure (07.08.2026):** the mechanical gap behind both cases is now closed for
+`dm_search` output — the scrubber redacts year-less month-day fragments after T via
+the dm_search-only `redactYearlessMonthDay` option (see `src/scrub.ts`), so the
+dangerous class (a post-T event report phrased as a bare month-day, like the finviz
+"Aug 04..." downgrade) dies, even though most live instances were benign scheduled-
+event mentions. Redacting those benign mentions is accepted per DESIGN.md's hard
+rules (over-redaction is cosmetic; under-redaction is a leak). The ranking leak (1)
+remains accepted.
 
 ### BRAVE_API_KEY leak check
 

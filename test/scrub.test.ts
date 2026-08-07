@@ -107,3 +107,69 @@ describe("scrubResult", () => {
     expect(result.content[0]?.text).toBe("2026-09-01");
   });
 });
+
+describe("scrubText: year-less month-day fragments (dm_search-only option)", () => {
+  const OPTS = { redactYearlessMonthDay: true };
+
+  it("keeps month-days on or before T when the option is on", () => {
+    expect(scrubText("June 1 and May 30", ASOF, OPTS)).toBe("June 1 and May 30");
+    expect(scrubText("kept May 30 boundary-adjacent", ASOF, OPTS)).toBe(
+      "kept May 30 boundary-adjacent",
+    );
+  });
+
+  it("keeps the month-day exactly equal to T (strictly-after rule)", () => {
+    expect(scrubText("June 2 boundary", ASOF, OPTS)).toBe("June 2 boundary");
+  });
+
+  it("keeps full dates with years <= T — no double-processing breakage", () => {
+    expect(scrubText("June 1, 2026 and 1 June 2026 ok", ASOF, OPTS)).toBe(
+      "June 1, 2026 and 1 June 2026 ok",
+    );
+    // A past-YEAR full date must not be re-interpreted in T's year: "June 9, 2025"
+    // is a fully-dated event before T and stays, even though June 9 in 2026 is after T.
+    expect(scrubText("past-year June 9, 2025 and 9 June 2025", ASOF, OPTS)).toBe(
+      "past-year June 9, 2025 and 9 June 2025",
+    );
+  });
+
+  it("redacts month-days strictly after T (month-first and day-first forms)", () => {
+    expect(scrubText("June 9", ASOF, OPTS)).toBe(REDACTION);
+    expect(scrubText("Jun 9", ASOF, OPTS)).toBe(REDACTION);
+    expect(scrubText("9 June", ASOF, OPTS)).toBe(REDACTION);
+    expect(scrubText("June 9th", ASOF, OPTS)).toBe(REDACTION);
+    expect(scrubText("9th June", ASOF, OPTS)).toBe(REDACTION);
+    expect(scrubText("December 25", ASOF, OPTS)).toBe(REDACTION);
+  });
+
+  it("redacts a post-T month-day inside a sentence, leaving the rest intact", () => {
+    expect(scrubText("earnings call June 9 after close", ASOF, OPTS)).toBe(
+      `earnings call ${REDACTION} after close`,
+    );
+    expect(scrubText("June 1 then June 9 then May 30", ASOF, OPTS)).toBe(
+      `June 1 then ${REDACTION} then May 30`,
+    );
+  });
+
+  it("does not touch close-but-not-date words (no adjacent day number)", () => {
+    expect(scrubText("March on Washington", ASOF, OPTS)).toBe("March on Washington");
+    expect(scrubText("May I help", ASOF, OPTS)).toBe("May I help");
+    expect(scrubText("in early June, we shipped", ASOF, OPTS)).toBe(
+      "in early June, we shipped",
+    );
+  });
+
+  it("keeps redacting year-bearing post-T dates with the option on (no regression)", () => {
+    expect(scrubText("August 1, 2026 future", ASOF, OPTS)).toBe(`${REDACTION} future`);
+    expect(scrubText("June 9, 2026", ASOF, OPTS)).toBe(REDACTION);
+    expect(scrubText("9 June 2026", ASOF, OPTS)).toBe(REDACTION);
+    expect(scrubText("next 2026-06-03", ASOF, OPTS)).toBe(`next ${REDACTION}`);
+  });
+
+  it("is OFF by default — other tools' output is byte-identical to before", () => {
+    expect(scrubText("June 9, December 25", ASOF)).toBe("June 9, December 25");
+    expect(scrubText("June 9, December 25", ASOF, {})).toBe("June 9, December 25");
+    // Same string, option on → redacted (the dm_search gate).
+    expect(scrubText("June 9, December 25", ASOF, OPTS)).toBe(`${REDACTION}, ${REDACTION}`);
+  });
+});

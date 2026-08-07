@@ -419,6 +419,35 @@ describe("dm-runtime P2 proxy", () => {
     expect(cachedText).not.toContain("2031-01-15");
   });
 
+  it("redacts year-less month-day fragments in dm_search output only; other tools untouched", async () => {
+    const env = makeEnv();
+    writeTiermap(env, {
+      dm_search: { tier: "1b", strategy: "native" },
+      stub_echo: { tier: 0, strategy: "passthrough" },
+    });
+    const { client } = await connectProxy(env, "2026-06-02", {
+      DM_NATIVE_HTTP: "mock",
+      BRAVE_API_KEY: "test-fake-brave-key",
+    });
+
+    // dm_search: the "monthday" mock fixture embeds a year-less "June 9" fragment
+    // (strictly after T=2026-06-02) — must be redacted before reaching the player.
+    const res = await client.callTool({
+      name: "dm_search",
+      arguments: { query: "monthday probe" },
+    });
+    const text = resultText(res as unknown as ToolCallOut);
+    expect(text).not.toContain("June 9");
+    expect(text).toContain("[…]");
+
+    // Other tools: the same fragment passes through byte-identical.
+    const echo = await client.callTool({
+      name: "stub_echo",
+      arguments: { message: "news June 9 broke" },
+    });
+    expect(resultText(echo as unknown as ToolCallOut)).toBe("news June 9 broke");
+  });
+
   it("fail-closes a native tool exposed but absent from the tiermap", async () => {
     const env = makeEnv();
     // dm_market_daily is exposed (native) but unmapped.

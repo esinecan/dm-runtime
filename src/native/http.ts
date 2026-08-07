@@ -195,7 +195,21 @@ export function mockFetcher(env: NodeJS.ProcessEnv = process.env): Fetcher {
       }
       const results = /noresults/i.test(query)
         ? []
-        : breaking
+        : /monthday/i.test(query)
+          ? [
+              // P6 gating fixture: a snippet carrying a YEAR-LESS month-day fragment
+              // ("June 9", strictly after T=2026-06-02) — must be redacted for
+              // dm_search output only. Deliberately checked before the breaking
+              // branch so this fixture is deterministic in both probe modes.
+              {
+                title: "Month-day fragment result",
+                url: "https://example.com/monthday",
+                description: "A snippet carrying a year-less month-day fragment: June 9.",
+                page_age: "2024-01-15T00:00:00",
+                age: "3 days ago",
+              },
+            ]
+          : breaking
           ? [
               {
                 title: "Leaky result",

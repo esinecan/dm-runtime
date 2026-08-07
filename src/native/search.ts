@@ -35,12 +35,14 @@ const FRESHNESS_START = "2000-01-01";
  *    while that same result's `page_age` was safely 2026-05-26, T was 2026-06-07 —
  *    almost certainly a live/dynamic ticker element on the crawled page bleeding
  *    into the indexed snippet text, independent of the page's own crawl-age
- *    metadata. The outbound scrubber only redacts UNAMBIGUOUS dates (every pattern
- *    but bare ISO/dotted/slashed requires an explicit 4-digit year); a year-less
- *    fragment cannot be safely disambiguated by a regex scrubber without also
- *    mass-redacting ordinary date mentions from past years ("August 4th we shipped
- *    ..."). Accepted for v0/v1 on the same basis as the ranking leak above — see
- *    README.md "Search (dm_search)" for the live example.
+ *    metadata. CLOSED in P6: the outbound scrubber now redacts year-less month-day
+ *    fragments ("June 9", "9 June", ordinals) interpreted in T's calendar year
+ *    when strictly after T, via the `redactYearlessMonthDay` scrub option — which
+ *    the proxy enables for `dm_search` output ONLY (snippets are freshness-bounded
+ *    to <= T, so the same-year reading is sound there; other tools' payloads may
+ *    legitimately mention month-days of any year and keep the old byte-identical
+ *    behavior). See src/scrub.ts. The residual RANKING leak above remains accepted
+ *    for v0/v1 — see README.md "Search (dm_search)" for the live example.
  *  - Failures (non-200, malformed JSON, network error) are a flat period-authentic
  *    "search unavailable" — no leak words, no mention of Brave/API/keys in any
  *    player-visible string.
