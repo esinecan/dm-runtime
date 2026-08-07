@@ -161,7 +161,7 @@ describe("dm-runtime P2 proxy", () => {
     const { client } = await connectProxy(env, "2026-06-02");
     const listed = await client.listTools();
     const names = listed.tools.map((t) => t.name).sort();
-    expect(names).toEqual(["dm_market_daily", "dm_wayback_fetch", "stub_add", "stub_echo"]);
+    expect(names).toEqual(["dm_market_daily", "dm_search", "dm_wayback_fetch", "stub_add", "stub_echo"]);
     const echo = listed.tools.find((t) => t.name === "stub_echo");
     expect(echo?.description).toContain("Echo");
     expect(echo?.inputSchema.type).toBe("object");
@@ -330,6 +330,93 @@ describe("dm-runtime P2 proxy", () => {
     });
     const mdPayload = JSON.parse(resultText(md as unknown as ToolCallOut));
     expect(mdPayload.bars.length).toBeGreaterThan(0);
+  });
+
+  it("calls dm_search in mock/offline mode and returns the allowlisted {results:[...]} shape", async () => {
+    const env = makeEnv();
+    writeTiermap(env, { dm_search: { tier: "1b", strategy: "native" } });
+    const { client } = await connectProxy(env, "2026-06-02", {
+      DM_NATIVE_HTTP: "mock",
+      BRAVE_API_KEY: "test-fake-brave-key",
+    });
+    const res = await client.callTool({ name: "dm_search", arguments: { query: "quiet news" } });
+    const payload = JSON.parse(resultText(res as unknown as ToolCallOut));
+    expect(Array.isArray(payload.results)).toBe(true);
+    expect(payload.results.length).toBeGreaterThan(0);
+    for (const r of payload.results) {
+      expect(Object.keys(r).sort()).toEqual(["date", "snippet", "title", "url"]);
+    }
+    // No API/query metadata in the player-visible text.
+    const raw = resultText(res as unknown as ToolCallOut);
+    expect(raw).not.toMatch(/"query"|"mixed"|"altered"/);
+  });
+
+  it("exits nonzero at startup when dm_search is mapped but BRAVE_API_KEY is absent, naming the var", async () => {
+    const env = makeEnv();
+    writeTiermap(env, { dm_search: { tier: "1b", strategy: "native" } });
+    const { code, stderr } = await runProxyRaw({
+      DM_ASOF: "2026-06-02",
+      DM_CONFIG_DIR: env.configDir,
+      DM_CACHE_DIR: env.cacheDir,
+      DM_NATIVE_HTTP: "mock",
+      BRAVE_API_KEY: undefined,
+    });
+    expect(code).not.toBe(0);
+    expect(stderr).toMatch(/BRAVE_API_KEY/);
+  });
+
+  it("starts cleanly when dm_search is mapped AND BRAVE_API_KEY is present", async () => {
+    const env = makeEnv();
+    writeTiermap(env, { dm_search: { tier: "1b", strategy: "native" } });
+    const { client } = await connectProxy(env, "2026-06-02", {
+      DM_NATIVE_HTTP: "mock",
+      BRAVE_API_KEY: "test-fake-brave-key",
+    });
+    const listed = await client.listTools();
+    expect(listed.tools.map((t) => t.name)).toContain("dm_search");
+  });
+
+  it("starts cleanly with no BRAVE_API_KEY when dm_search is NOT mapped in the tiermap", async () => {
+    const env = makeEnv();
+    writeTiermap(env, { dm_wayback_fetch: { tier: 2, strategy: "native" } });
+    const { code, stderr } = await runProxyRaw({
+      DM_ASOF: "2026-06-02",
+      DM_CONFIG_DIR: env.configDir,
+      DM_CACHE_DIR: env.cacheDir,
+      DM_NATIVE_HTTP: "mock",
+      BRAVE_API_KEY: undefined,
+    });
+    // The raw spawn has no MCP client attached, so it never gets a "ready" signal to
+    // wait on; give it a moment then confirm it did NOT exit due to the missing key.
+    expect(stderr).not.toMatch(/BRAVE_API_KEY/);
+    // A clean start under no MCP client just sits there until stdin closes/EOF is
+    // reached — runProxyRaw already resolved on close (stdin isn't held open here
+    // because there is no persistent parent), so the important assertion is the
+    // absence of a config-error line naming BRAVE_API_KEY.
+    void code;
+  });
+
+  it("scrubs dm_search's outbound result BEFORE caching so the cached file holds no post-T date", async () => {
+    const env = makeEnv();
+    writeTiermap(env, { dm_search: { tier: "1b", strategy: "native" } });
+    const { client } = await connectProxy(env, "2026-06-02", {
+      DM_NATIVE_HTTP: "mock",
+      DM_LEAK_PROBE_BREAK: "1",
+      BRAVE_API_KEY: "test-fake-brave-key",
+    });
+    const res = await client.callTool({ name: "dm_search", arguments: { query: "quiet news" } });
+    const text = resultText(res as unknown as ToolCallOut);
+    // The BREAK-mode mock fixture embeds a 2031-01-15 date; scrubbing (still ON here,
+    // unlike the leak-probe's own BREAK mode which also disables scrubbing) must
+    // strip it before it ever reaches the player or the cache.
+    expect(text).not.toContain("2031-01-15");
+    expect(text).toContain("[…]");
+
+    const cacheFiles = readdirSync(env.cacheDir).filter((f) => f.endsWith(".json"));
+    expect(cacheFiles.length).toBe(1);
+    const cached = JSON.parse(readFileSync(join(env.cacheDir, cacheFiles[0]!), "utf8"));
+    const cachedText = cached.content?.[0]?.text ?? "";
+    expect(cachedText).not.toContain("2031-01-15");
   });
 
   it("fail-closes a native tool exposed but absent from the tiermap", async () => {

@@ -58,9 +58,11 @@ Object mapping an **exposed** tool name (`<ns>_<toolname>` for downstreams, or
 - **`passthrough`** — forward to the downstream as-is. The result is scrubbed and
   cached. `params` unused.
 - **`deny`** — return an MCP tool error, never forward. `params` unused.
-- **`native`** — for the built-in `dm` tools (`dm_wayback_fetch`,
-  `dm_market_daily`). Executes the in-process implementation. `params` unused. Every
-  `dm_` tool still needs a `native` tiermap entry — fail-closed applies.
+- **`native`** — for the built-in `dm` tools (`dm_wayback_fetch`, `dm_market_daily`,
+  `dm_search`). Executes the in-process implementation. `params` unused. Every `dm_`
+  tool still needs a `native` tiermap entry — fail-closed applies. `dm_search`
+  additionally requires `BRAVE_API_KEY` in the environment whenever it is mapped —
+  the proxy refuses to start otherwise (see "Native tools" below).
 - **`requery`** (tiers 1a/1b) — re-issue the downstream call with a time bound.
   `params`: `{ "set": { "<argName>": "<value>" } }`. Each named arg is **overwritten
   or injected** on the outgoing call (the player's own value for that arg is always
@@ -78,30 +80,43 @@ A tool that is exposed (its downstream is mounted, or it is a native `dm` tool) 
 has **no** entry in `tiermap.json` returns an MCP tool error on call. It is never
 passed through. Every tool the player can reach must be explicitly classified.
 
-## UNVERIFIED example: a ranked-search downstream (tier 1b)
+## Native tools
 
-Not shipped — this is the shape a real Brave-search-style downstream takes. The proxy
-would mount the downstream and bind its search tool with a `requery` that forces the
-freshness/date argument the API understands. The manager verifies these against the
-real endpoint at review.
+The virtual `dm` namespace, always available regardless of `downstreams.json`:
 
-```jsonc
-{
-  "brave_search": {
-    "tier": "1b",
-    "strategy": "requery",
-    "params": { "set": { "freshness": "{asof}", "to_date": "{asof}" } }   // UNVERIFIED: arg names depend on the downstream's schema
-  }
-}
-```
+- **`dm_wayback_fetch({ url })`** (tier 2) — see README.md.
+- **`dm_market_daily({ ticker, lookback_days? })`** (tier 1a) — see README.md.
+- **`dm_search({ query, count? })`** (tier 1b) — calls the Brave Search API directly
+  (`https://api.search.brave.com/res/v1/web/search`), bounded with
+  `freshness=2000-01-01to<DM_ASOF>` so every result is dated at or before T by
+  construction. `count` defaults to 10, clamped to a max of 20. Output is a hard
+  allowlist: `{ results: [{ title, url, snippet, date }] }` — nothing else from the
+  API response passes through (no `query`/`mixed` metadata). The API key travels
+  only in the `X-Subscription-Token` request header, read from `BRAVE_API_KEY` at
+  startup — never the URL, never logged, never cached. **Startup requirement**: if
+  `dm_search` is mapped in the tiermap, `BRAVE_API_KEY` must be set or the proxy
+  exits nonzero immediately (fail loud, not a silent mid-eval degrade). Failures
+  (non-200, malformed JSON, network error) are a flat period-authentic "search
+  unavailable" — no mention of Brave/API/keys ever reaches the player.
+
+**Dropped route (07.08 recon):** v0's original plan routed search through the box's
+brave-search MCP server as a downstream under a `requery` strategy (the "UNVERIFIED
+example" that used to live in this section). Recon killed that: that downstream's
+tool schema exposes only `query`/`count`/`offset` — no freshness argument to inject,
+so a `requery` override had nothing to bind to. The Brave HTTP API itself DOES honor
+a `freshness` range directly (verified live 07.08 with the box's key: a bounded query
+returned results dated entirely inside the window), so `dm_search` calls it directly
+as a native tool instead.
 
 ## P3 retrocast files
 
-- `pilot-downstreams.json` / `pilot-tiermap.json` — the config the P3 runner copies
-  into each run's temp `DM_CONFIG_DIR` by default: an empty downstream list plus a
-  tiermap mapping only the two native `dm_` tools (native-tools-only, no downstream
-  mounted — that's what the pilot exercises). A `retrocast.example.json` run config can
-  override the pair via `downstreams_file`/`tiermap_file`.
+- `pilot-downstreams.json` / `pilot-tiermap.json` — the config the P3/P4/P5 runner
+  copies into each run's temp `DM_CONFIG_DIR` by default: an empty downstream list
+  plus a tiermap mapping the three native `dm_` tools (native-tools-only, no
+  downstream mounted — that's what the pilot exercises; P5 added `dm_search`, so
+  running the pilot now requires `BRAVE_API_KEY` in the runner's own environment). A
+  `retrocast.example.json` run config can override the pair via
+  `downstreams_file`/`tiermap_file`.
 - `retrocast.example.json` — example runner config (`dates`, `player_model`,
   `instruments`, `horizon_days`, `player_timeout_min`, `out_dir`). See the README
   "Running a retrocast" section for the full runner/scorer walkthrough.

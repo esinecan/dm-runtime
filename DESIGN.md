@@ -88,7 +88,7 @@ standalone tools.
 
 | Tool | Tier | Impl |
 |------|------|------|
-| `search` | 1b | downstream brave-search, freshness bounded ≤ T |
+| `search(query, count?)` | 1b | native: Brave Search API called directly, `freshness=2000-01-01to<T>`, keyed via `X-Subscription-Token` header (`BRAVE_API_KEY`). **CHANGED 07.08 (P5):** the original plan routed this through the box's brave-search MCP server as a downstream under `requery`. Recon killed it — that downstream's tool schema exposes only `query`/`count`/`offset`, no freshness arg to inject. The Brave HTTP API itself DOES honor a `freshness` range directly (verified live 07.08 with the box's key: a bounded query returned results dated entirely inside the window), so `dm_search` is a native tool that calls it directly instead — no MCP downstream mounted for search. Output is a hard field allowlist (`title`/`url`/`snippet`/`date`); residual leak (accepted, tier 1b): result RANKING is today's ranker even though every document is date-bounded. |
 | `wayback_fetch(url)` | 2 | native: CDX API nearest snapshot ≤ T, extracted text, scrubbed, no banner |
 | `market_daily(ticker)` | 1a | native: Yahoo v8 chart API daily bars, truncated ≤ T (keyless, browser UA). Parse ONLY timestamp+quote arrays; the response `meta` object carries present-day price/time and must never be read or forwarded — prices are numbers, the scrubber cannot catch them. (Stooq was the original choice; dropped 06.08 — its CSV endpoint now sits behind a JS proof-of-work challenge for non-browser clients.) |
 

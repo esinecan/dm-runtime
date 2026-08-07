@@ -31,8 +31,20 @@ async function main(): Promise<void> {
 
   warnUnmappedTools(downstreams, tiermap);
 
+  // dm_search fail-loud key check: if the tiermap maps it, BRAVE_API_KEY must be
+  // present at startup. Never degrade silently mid-eval — a mid-run key removal
+  // would otherwise surface as an opaque "search unavailable" on every call instead
+  // of a clear startup error. Absence of the key is fine when dm_search is unmapped.
+  const braveApiKey = process.env["BRAVE_API_KEY"];
+  if (tiermap["dm_search"] !== undefined && (braveApiKey === undefined || braveApiKey === "")) {
+    process.stderr.write(
+      "dm-runtime: config error: tiermap maps dm_search but BRAVE_API_KEY is not set in the environment\n",
+    );
+    process.exit(1);
+  }
+
   const fetcher = createFetcher();
-  const nativeTools = createNativeTools(fetcher);
+  const nativeTools = createNativeTools(fetcher, { braveApiKey });
   const scrubEnabled = !truthyEnv(process.env["DM_DISABLE_SCRUB"]);
   if (!scrubEnabled) {
     log("WARNING: DM_DISABLE_SCRUB is set — the outbound scrubber is OFF (debug only; the leak probe uses this)");

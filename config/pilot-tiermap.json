@@ -1,4 +1,5 @@
 {
   "dm_wayback_fetch": { "tier": 2, "strategy": "native" },
-  "dm_market_daily": { "tier": "1a", "strategy": "native" }
+  "dm_market_daily": { "tier": "1a", "strategy": "native" },
+  "dm_search": { "tier": "1b", "strategy": "native" }
 }

@@ -10,7 +10,13 @@ export interface FetchResponse {
   body: string;
 }
 
-export type Fetcher = (url: string) => Promise<FetchResponse>;
+/** Optional per-call overrides. Currently just extra headers (e.g. an API key
+ * header) merged over whatever the fetcher would otherwise send. */
+export interface FetchInit {
+  headers?: Record<string, string>;
+}
+
+export type Fetcher = (url: string, init?: FetchInit) => Promise<FetchResponse>;
 
 /** Execution context handed to a native tool. `asof` is the frozen date T. */
 export interface NativeExecContext {

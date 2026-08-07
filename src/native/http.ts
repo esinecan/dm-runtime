@@ -1,4 +1,4 @@
-import type { Fetcher, FetchResponse } from "./types.js";
+import type { Fetcher, FetchInit, FetchResponse } from "./types.js";
 
 /**
  * Browser User-Agent, used for every native HTTP request EXCEPT archive.org hosts
@@ -53,11 +53,11 @@ function userAgentFor(url: string): string {
  * leak words ever needs to originate from this layer.
  */
 export function realFetcher(): Fetcher {
-  return async (url: string): Promise<FetchResponse> => {
+  return async (url: string, init?: FetchInit): Promise<FetchResponse> => {
     try {
       const res = await fetch(url, {
         redirect: "follow",
-        headers: { "User-Agent": userAgentFor(url) },
+        headers: { "User-Agent": userAgentFor(url), ...(init?.headers ?? {}) },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       const body = await res.text();
@@ -88,6 +88,8 @@ export function createFetcher(env: NodeJS.ProcessEnv = process.env): Fetcher {
  * Recognised probes (so the leak probe can exercise failure paths offline too):
  *  - wayback url containing "no.snapshot" or "unreachable"  -> empty CDX (no snapshot)
  *  - yahoo chart ticker "NOPE"                               -> 404 (no data)
+ *  - brave search query containing "noresults"               -> 200, empty results
+ *  - brave search query containing "servererror"             -> 500 (search unavailable)
  *
  * When `DM_LEAK_PROBE_BREAK` is set, the served payloads contain a deliberately
  * post-T date and an archive.org wrapper — so the leak probe can demonstrate that,
@@ -98,7 +100,7 @@ export function mockFetcher(env: NodeJS.ProcessEnv = process.env): Fetcher {
   const breaking = breakMode !== undefined && breakMode !== "" && breakMode !== "0";
   const leakDate = "2031-01-15";
 
-  return async (url: string): Promise<FetchResponse> => {
+  return async (url: string, _init?: FetchInit): Promise<FetchResponse> => {
     const lower = url.toLowerCase();
 
     // Wayback CDX query.
@@ -185,8 +187,66 @@ export function mockFetcher(env: NodeJS.ProcessEnv = process.env): Fetcher {
       return { status: 200, body: JSON.stringify(payload) };
     }
 
+    // Brave Search API (dm_search).
+    if (lower.includes("api.search.brave.com/res/v1/web/search")) {
+      const query = braveQuery(url);
+      if (/servererror/i.test(query)) {
+        return { status: 500, body: "" };
+      }
+      const results = /noresults/i.test(query)
+        ? []
+        : breaking
+          ? [
+              {
+                title: "Leaky result",
+                url: "https://example.com/leaky",
+                description: `A result describing something on ${leakDate}.`,
+                page_age: `${leakDate}T00:00:00`,
+                age: "just now",
+              },
+            ]
+          : [
+              {
+                title: "A quiet day, reported",
+                url: "https://example.com/a",
+                description: "A quiet result about a quiet day, nothing eventful.",
+                page_age: "2024-01-15T00:00:00",
+                age: "3 days ago",
+              },
+              {
+                title: "Another quiet report",
+                url: "https://example.com/b",
+                description: "Another result, also uneventful.",
+                page_age: "2024-01-10T00:00:00",
+                age: "1 week ago",
+              },
+            ];
+      // Deliberately realistic top-level API metadata that MUST NOT survive into the
+      // tool's output: query object (echoes/alters the search terms — a present-day
+      // context vector), mixed/type bookkeeping.
+      const payload = {
+        query: {
+          original: query,
+          altered: breaking ? `${query} ${leakDate}` : query,
+          spellcheck_off: true,
+          country: "us",
+        },
+        mixed: { type: "search", main: [] },
+        web: { type: "search", results },
+      };
+      return { status: 200, body: JSON.stringify(payload) };
+    }
+
     return { status: 404, body: "" };
   };
+}
+
+function braveQuery(url: string): string {
+  const idx = url.indexOf("q=");
+  if (idx === -1) {
+    return "";
+  }
+  return decodeURIComponent(url.slice(idx + 2).split("&")[0] ?? "");
 }
 
 function decodeTarget(cdxUrl: string): string {
