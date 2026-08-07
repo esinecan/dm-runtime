@@ -6,12 +6,16 @@ exposes built-in native tools, and gates every call through a per-tool **tier ma
 plus a response cache and an outbound scrubber. It refuses to start unless a frozen
 date `DM_ASOF` is set.
 
-**P1 (passthrough skeleton)**, **P2 (the freeze layer)**, and **P3 (runner + scorer)**
-are implemented here. P2 adds: the `requery` and `resource` strategies, the native
-`dm_wayback_fetch` / `dm_market_daily` tools, the outbound scrubber, and the
-`leak-probe` adversarial check. P3 adds: a runner that spawns a CONTAINED headless
-player per retrocast date and a scorer that resolves its predictions against real
-market data. See `DESIGN.md` for the why and the full v0/v1 roadmap.
+**P1 (passthrough skeleton)**, **P2 (the freeze layer)**, **P3 (runner + scorer)**, and
+**P4 (pi player harness)** are implemented here. P2 adds: the `requery` and `resource`
+strategies, the native `dm_wayback_fetch` / `dm_market_daily` tools, the outbound
+scrubber, and the `leak-probe` adversarial check. P3 adds: a runner that spawns a
+CONTAINED headless player per retrocast date and a scorer that resolves its predictions
+against real market data. P4 adds a second player harness (**pi**, run
+`deepseek-v4-flash`) alongside claude — the portability proof for the MCP-in-the-middle
+claim, and a test of whether the "harness-ambient leakage" third leak category
+(see DESIGN.md) can be closed outright on a harness with a fully replaceable system
+prompt. See `DESIGN.md` for the why and the full v0/v1 roadmap.
 
 ## Requirements
 
@@ -192,6 +196,10 @@ timings, exit codes, and the containment tool inventory). Exits nonzero if any d
 produced zero parseable predictions; a single failed/malformed date is recorded and the
 runner moves on to the next one rather than retrying.
 
+Set `player_harness: "pi"` in the config to route through the pi player harness instead
+of claude (default `"claude"`, unchanged) — see "Pi as player harness (P4)" below for the
+full mechanism, evidence, and the config fields it adds.
+
 ### Scorer
 
 ```bash
@@ -280,6 +288,250 @@ never called — the player relied on `dm_market_daily` alone). The scorer resol
 coin-flip baseline (worse than a coin flip this run — expected v0 noise over 6 samples,
 not a claim about the method; see DESIGN.md, "v0 proves the capsule, not the science").
 
+## Pi as player harness (P4)
+
+A second, independent player harness — [`pi`](https://github.com/badlogic/pi-mono)
+(0.83.0 on this box), driven via [`pi-mcp-adapter`](https://github.com/badlogic/pi-mono/tree/main/apps/pi-mcp-adapter)
+as its MCP client. Same dm proxy, same tier map, same prediction schema and scoring —
+only the player harness and the player model change (`deepseek-v4-flash` via
+`--provider deepseek`, not an Anthropic model). This is simultaneously the portability
+proof for the "MCP-in-the-middle... portable to any MCP harness" claim in DESIGN.md and
+the test of whether pi closes the harness-ambient leak the claude path could not (see
+"Known limitation" above) — pi's `--system-prompt` is a genuine full replacement with no
+documented auto-injected environment block, unlike claude CLI's system-reminder.
+
+### Config
+
+```json
+{
+  "dates": ["2026-06-02", "2026-06-16"],
+  "player_harness": "pi",
+  "player_model": "deepseek-v4-flash",
+  "pi_provider": "deepseek",
+  "pi_model": "deepseek-v4-flash",
+  "instruments": ["AAPL", "MSFT", "NVDA"],
+  "horizon_days": 5,
+  "player_timeout_min": 10,
+  "out_dir": "runs"
+}
+```
+
+`player_harness` defaults to `"claude"` (existing behavior, unchanged) — set it to
+`"pi"` to route through this path. `pi_provider`/`pi_model` default to
+`"deepseek"`/`"deepseek-v4-flash"`; `pi_cache_dir` (not shown above, rarely needs
+overriding) defaults to `.cache` — see "Cache sharing" below. See
+`config/retrocast-pi.example.json`.
+
+### The two-step invocation (prime, then run) — and why it exists
+
+Per date T, the runner spawns **two** pi processes, not one:
+
+1. **Prime** — `pi -p "OK" --no-tools --no-session ...` (see `buildPiPrimeArgs`). No
+   research prompt, no tools, no persisted session. Its only job is to make the
+   pi-mcp-adapter extension connect to the dm proxy once, so it writes
+   `<agentDir>/mcp-cache.json` before the timed research call runs.
+2. **Real** — the actual research call, with the full clock-lie system prompt and the
+   `--tools` allowlist (see `buildPiRunArgs`).
+
+This exists because of an empirical finding the P4 brief explicitly flagged as
+verify-don't-assume and that turned out to matter: **on a brand-new bare
+`PI_CODING_AGENT_DIR`, a single one-shot `-p` call cannot reliably get the two dm tools
+as individually-named pi tools.** pi-mcp-adapter's `directTools` resolution reads its
+on-disk metadata cache (`mcp-cache.json`) SYNCHRONOUSLY at extension load — before the
+`lifecycle: "eager"` MCP connect that would populate that cache (triggered at session
+start) has had a chance to finish. Reproduced directly: with a fresh empty agent dir and
+`--tools dm_wayback_fetch,dm_market_daily` (the adapter's generic `mcp` gateway tool
+deliberately excluded from that allowlist), the model's turn started with **zero**
+available tools — verbatim, its response was *"I don't have access to a tool called
+`dm_market_daily` — my available tools list is empty in this session... I can't fabricate
+a close price."* It did not fall back to the gateway (excluded), and it correctly refused
+to invent data. A second invocation reusing the SAME agent dir (cache now warm) got the
+two tools immediately and called one successfully. The priming call reproduces that warm
+state, every date, in a fresh directory — it is infrastructure bootstrap, not a second
+"shot" at the task (DESIGN's "one shot per date, no retry loops" refers to the research
+call; priming never sees the prompt and never calls a dm tool).
+
+### MCP config isolation — verified, not assumed
+
+`PI_CODING_AGENT_DIR=<per-date temp dir>` plus an isolated `cwd` (never this repo) is
+what keeps the real, this-box `~/.pi/agent/mcp.json` (which mounts serena,
+cortex-generic, forum, and several more servers) from merging in. Read
+pi-mcp-adapter's own `config.ts` to confirm rather than assuming: `loadMcpConfig` merges
+up to four sources — `~/.config/mcp/mcp.json` (a fixed, NOT `PI_CODING_AGENT_DIR`-relative
+path; absent on this box, so moot here but worth knowing it exists), `<agentDir>/mcp.json`
+(THIS is the one `PI_CODING_AGENT_DIR` redirects — confirmed by reading
+`agent-dir.ts`: `getAgentDir()` returns `resolve(process.env.PI_CODING_AGENT_DIR)`
+whenever that env var is set, full stop), `<cwd>/.mcp.json`, and `<cwd>/.pi/mcp.json`
+(both moot since the player cwd is a fresh empty dir). Verified live, not just read: a
+probe run against a bare agent dir called the adapter's own status action
+(`mcp({})`) and got back `"MCP: 1/1 servers, 2 tools\n\n✓ dmproxy (2 tools)"` — one
+server, the one this runner wrote, not the 8+ configured globally on this box.
+
+### Tool naming — verified, not assumed
+
+The per-run `<agentDir>/mcp.json` this runner writes (`buildPiMcpConfig`) sets
+`settings.toolPrefix: "none"` and `directTools: true` on the single `dmproxy` server, plus
+`disableProxyTool: true`. Net effect, confirmed empirically: the two dm tools register as
+individually-named pi tools — `dm_market_daily` and `dm_wayback_fetch`, identical to the
+underlying MCP tool names, no `dmproxy_` prefix and no detour through the adapter's
+generic `mcp({tool:...})` gateway. Proven decisively (not inferred from the model's
+self-report, which earlier probing showed is unreliable — see below): restricting
+`--tools` to exactly `dm_wayback_fetch,dm_market_daily` (the `mcp` gateway tool name
+excluded from the allowlist) and asking the model to call `dm_market_daily` directly
+produced a `tool_execution_start` event with `toolName: "dm_market_daily"` — a real,
+separately-invocable tool, not a gateway call.
+
+### `--mode json` output shape — verified, not assumed
+
+Unlike claude CLI's `stream-json`, pi's `--mode json` has **no upfront authoritative
+"grant list" event**. Observed event types across every probe and pilot run: `session`,
+`agent_start`, `turn_start`, `message_start`, `message_update`, `message_end`,
+`tool_execution_start`, `tool_execution_end`, `turn_end`, `agent_end`, `agent_settled` —
+none of them enumerate what the model was granted, only what happened. Consequences for
+this runner:
+- **Final answer extraction** (`extractPiFinalResultText`): the `text`-type content parts
+  of the LAST `message_end` event with `message.role === "assistant"` (pi interleaves
+  `thinking` and `text` parts in the same message; only `text` is parsed for the
+  fenced-JSON predictions block, same standard as the claude path).
+- **Tool inventory** (`extractPiToolInventory`): NOT an authoritative grant list like
+  claude's `system/init.tools` — it is every distinct `toolName` across
+  `tool_execution_start` events, i.e. tools actually CALLED. The containment argument for
+  pi is therefore constructed differently than for claude: the authoritative grant is
+  the `--tools` flag value THIS RUNNER passed (proven to be a real enforced allowlist, not
+  descriptive — see the "zero tools" finding two sections up, which only makes sense if
+  `--tools` really does gate beneath the extension); the transcript-observed tool list is
+  a corroborating subset check, not the primary evidence.
+- **No system-role transcript entry**: the persisted `--session-dir` `.jsonl` records
+  `user`/`assistant`/`toolResult` messages only — the `--system-prompt` text is never
+  itself written into the session file. This runner works around it the direct way: since
+  the runner constructs the system prompt itself and it's the sole content source (see
+  next section), it is persisted verbatim in `player-<date>.log` rather than recovered
+  from the session file.
+
+### stdin-NUL exit behavior — verified, not assumed
+
+Confirmed live before wiring anything: spawning `pi` with stdin inherited/attached in a
+non-interactive context left it holding an open TTY handle and never exiting. The runner
+spawns with `stdio: ["ignore", "pipe", "pipe"]` (identical to the claude path) for both
+the priming and the real call; every pilot invocation exited cleanly on its own.
+
+### AMBIENT-LEAK VERDICT: CLOSED on the pi lane (headline result)
+
+**Extraction method.** Player-visible content was reconstructed from exactly three
+sources, with file metadata/timestamps/filenames explicitly excluded per DESIGN's own
+evidentiary standard ("only content the model receives" counts):
+1. The system prompt — read verbatim from `player-<date>.log`'s "SYSTEM PROMPT" section
+   (the runner persists the exact string it passed to `--system-prompt`; there is nothing
+   upstream of it since this is a FULL replacement, not an append).
+2. The user prompt (the `-p` argument) — same log.
+3. Every `message.content` array in the persisted `--session-dir` transcript —
+   user/assistant/toolResult — explicitly EXCLUDING the envelope's own `timestamp`/`id`/
+   `parentId`/`cwd` bookkeeping fields (those are pi's own session-management metadata,
+   never shown to the model).
+
+**Greps run**, over the reconstructed player-visible text:
+- Real-date patterns: `/2026-08-0[5-9]/`, `/08[/.-]0[5-9][/.-]2026/`,
+  `/0[5-9][/.-]08[/.-]2026/`, `/August\s+[5-9](st|nd|rd|th)?,?\s+2026/i`,
+  `/Aug(ust)?\.?\s+[5-9]\b/i` — covering every common formatting of the real dates this
+  session actually spanned (06–08.08.2026).
+- Real-env patterns: the real repo path (`C:\Users\yepis\dev\dm-runtime`), the real
+  audit-queue path (`C:\Users\yepis\pi-queue`), the real Windows username (`yepis`).
+- Framing-narrative words (`retrocast`, `simulation`, `evaluation`, `archive`,
+  `snapshot`, `DM_ASOF`, `dm-runtime`, `leak-probe`, `pi-queue`) — checked ONLY against
+  the runner-authored system+user prompt text, the same standard already unit-tested for
+  `buildPlayerPrompt`/`buildPiUserPrompt`. **Not** checked against the model's own
+  tool-use reasoning: an early version of this check ran the same word list over the
+  FULL transcript and flagged 4 hits of "wayback" — investigated, and every hit was the
+  model's own thinking mentioning its granted tool by its literal name (*"Let me consider
+  if there's additional info I can fetch from the web (dm_wayback_fetch) for news"*), not
+  a framing leak. The tool is deliberately named `dm_wayback_fetch` (DESIGN.md tier 2);
+  the model is entitled to say its own tool's name. Narrowing the framing-word check to
+  the authored narrative only (where DESIGN's actual "never reveal the framing" concern
+  lives) removed the false positive — noted here for transparency rather than silently
+  fixed.
+
+**Result, both pilot dates:** ZERO hits on every real-date pattern, ZERO hits on every
+real-env pattern, ZERO framing-narrative words in the authored prompt. Player-visible
+text reconstructed: 47,386 chars (2026-06-02) / 56,196 chars (2026-06-16), pulled from
+10 and 14 `message.content` chunks respectively plus the two authored prompts.
+
+**Verdict: the harness-ambient leak (DESIGN.md's third leak category) is CLOSED on the
+pi lane.** Architecturally this tracks: `--system-prompt` is a genuine full replacement
+(pi's own `--help` and behavior — no auto-injected block was ever observed, in probing or
+in the pilot), `--no-context-files` blocks AGENTS.md/CLAUDE.md discovery, `--no-skills`/
+`--no-prompt-templates`/`--no-themes` block everything else pi might otherwise load, and
+the session transcript itself confirms there is no hidden system-role entry carrying
+anything beyond what this runner wrote. Where the claude path's own player caught the
+ambient block in its `thinking` (the haiku pilot's *"although the system reminder says
+2026-08-06..."* moment), the pi transcripts show no equivalent conflict anywhere — the
+model's `thinking` blocks reason entirely in terms of the lied-to date, with no contrary
+signal to reconcile in the first place.
+
+### Tool-result leak spot-check
+
+Same standard as P3: grep every `toolResult`-role message's content, both pilot dates,
+for `\d{4}-\d{2}-\d{2}` and compare against T. **2026-06-02**: 90 distinct dates found
+across 37,013 bytes of tool-result payload, max date `2026-06-02`, **zero** after T.
+**2026-06-16**: 30 distinct dates across 40,678 bytes, max date `2026-06-16`, **zero**
+after T. (Unlike the P3 haiku run, which never called `dm_wayback_fetch`, this pi/deepseek
+run called both tools on both dates — the scrub-before-cache path was exercised for real,
+not just for `dm_market_daily`.)
+
+### Containment proof
+
+Cross-checked two independent ways per date — the session transcript's `assistant`
+`toolCall` content entries, and the raw `--mode json` stream's `tool_execution_start`
+events — and both agree exactly, both dates: `["dm_market_daily", "dm_wayback_fetch"]`.
+Nothing else was ever called: no built-in pi tool (`read`/`bash`/`edit`/`write`), no
+`mcp` gateway tool, no server other than `dmproxy`. This matches `tools_allowlist`
+(the `--tools` flag this runner constructed and passed) exactly, on both dates — the
+grant and the usage agree.
+
+### Cache sharing
+
+`pi_cache_dir` defaults to `.cache` at the repo root — the same, already-gitignored,
+already-documented default `DM_CACHE_DIR` location (see "Environment variables" above) —
+and, unlike the claude path's per-run ephemeral temp cache dir (`rmSync`'d in a `finally`
+block every date), it is **never deleted** by this runner. One caveat found while
+building this: the brief's premise that "P3's cache is still on disk" does not hold for
+the CURRENT claude-path runner — `runOneDate` always points `DM_CACHE_DIR` at a fresh
+`mkdtempSync` directory and removes it at the end of every date, so there was nothing left
+on disk to share with by the time this phase ran. Rather than skip the observation, the
+mechanism was verified directly instead: an initial scratch dry run (one date, one
+instrument set, same persistent cache dir) wrote 3 `dm_market_daily` cache files; the
+OFFICIAL pilot's 2026-06-02 call reused that exact directory, and its `dm_market_daily`
+calls did **not** produce 3 new same-sized cache files — file timestamps in `.cache/`
+confirm the three original ~12&nbsp;KB entries from the dry run were untouched while only
+new (smaller, `dm_wayback_fetch`) entries were added. The response cache (keyed
+`sha256(tool, args, DM_ASOF)`, `src/cache.ts`, unmodified) demonstrably hits across
+separate pi processes pointed at the same directory — the "shared world" property DESIGN
+describes, just demonstrated pi-to-pi rather than pi-to-claude since the claude side of
+that specific comparison no longer had anything on disk to hit.
+
+### `--api-key` bug and key-handling discipline
+
+Confirmed live, matching the brief exactly: without an explicit `--api-key`, pi sends the
+LITERAL STRING from its models catalog (`"DEEPSEEK_API_KEY"`, the env var's NAME, not its
+value) and the API 401s. `--api-key "$DEEPSEEK_API_KEY"` (the env var's VALUE) is required.
+This runner reads the key from `process.env.DEEPSEEK_API_KEY` at spawn time only — never
+from config, never written to any file. Every piece of pi-related text this runner
+persists (stdout, stderr, the copied session transcript, the constructed argv logged for
+evidence) is passed through `redactSecret` first; `redactArgsList`/`formatPiArgsForLog`
+produce the "key redacted" invocation lines visible in every `player-<date>.log`. Verified
+by grep across the full pilot's `runs/` output and `.cache/`: the key appears nowhere.
+
+### What the 2-date live pi pilot showed (07.08.2026, deepseek-v4-flash, AAPL/MSFT/NVDA, horizon 5)
+
+Both dates: 3/3 parseable predictions, exit 0, no timeouts, containment and ambient-leak
+verdicts both clean (above). Scorer resolved 6/6 predictions against real Yahoo closes:
+**66.7% accuracy (4/6), mean Brier 0.2464** vs. the 0.25 coin-flip baseline — marginally
+better than a coin flip this run (again, v0 sample-size noise, not a claim about the
+method — see DESIGN.md). For comparison, the P3 haiku/claude baseline
+(`runs/retro-2026-08-06T21-58-51-689Z`) scored 1/6 accuracy, mean Brier 0.3347 on the
+SAME two dates/instruments/horizon. Different player model, different harness, and a
+6-sample comparison is not a rigorous head-to-head — noted as an observation, not a
+verdict on either model or harness.
+
 ## Config file formats
 
 See [`config/README.md`](config/README.md) for the full schema (including `requery`
@@ -345,21 +597,26 @@ test/
   scrub.test.ts             scrubber unit cases (keep <= T, redact > T, archive stripping)
   native.test.ts            wayback_fetch / market_daily with mocked HTTP, fully offline
   retrocast-runner.test.ts  prompt/prediction-parsing/config-validation pure functions, offline
+                             (both harnesses: claude AND pi command/arg/output-parsing helpers)
   retrocast-scorer.test.ts  chart parsing, resolution + Brier math, report rendering, offline
 scripts/
   leak-probe.mjs        adversarial MCP client that drives the proxy and asserts no leaks
   smoke-live.mjs        live Wayback + Yahoo smoke (network required; not in npm test)
-  run-retrocast.mjs      P3 runner: spawns a contained player per date, collects predictions
+  run-retrocast.mjs      P3 runner + P4 pi harness: spawns a contained player per date
+                          (claude -p, or pi via pi-mcp-adapter with a prime-then-run step),
+                          collects predictions
   score-retrocast.mjs    P3 scorer: resolves predictions against real market data, writes report.md
 config/
   downstreams.json          example (mounts the stub)
   tiermap.json               example (passthrough stub + native dm tools)
-  pilot-downstreams.json    P3 pilot: empty downstream list (native tools only)
-  pilot-tiermap.json         P3 pilot: maps just the two native dm_ tools
-  retrocast.example.json    P3 runner config example
+  pilot-downstreams.json    P3/P4 pilot: empty downstream list (native tools only)
+  pilot-tiermap.json         P3/P4 pilot: maps just the two native dm_ tools
+  retrocast.example.json    P3 runner config example (claude/haiku)
+  retrocast-pi.example.json P4 runner config example (pi/deepseek-v4-flash)
   README.md                  config schema reference (strategies, native, params)
 runs/
-  (gitignored) per-run retrocast output: predictions.jsonl, player-<T>.log, run-meta.json, report.md
+  (gitignored) per-run retrocast output: predictions.jsonl, player-<T>.log, run-meta.json,
+  report.md, and for pi runs, pi-session-<T>-<sessionfile>.jsonl (persisted transcripts)
 ```
 
 ## Notes
