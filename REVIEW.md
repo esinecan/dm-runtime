@@ -74,6 +74,69 @@ a measurable stack property, visible only under identical frozen worlds.
 - Queue discipline added: agent-lane briefs live as `briefs/*.HOLD.md`, never in `todo/`, after a
   dispatch race nearly handed a running agent's brief to a drone.
 
+## Search-channel transition: evaluated 07.08.2026, REJECTED for this repo
+
+A box-wide standing task now prefers the `google-search` MCP over `brave-search` wherever a
+channel is chosen. **`dm_search` is a carve-out and must not be migrated.** Recorded here so
+the question is not reopened from scratch.
+
+The rejection is not a quality judgement — Google's channel measurably outperformed Brave in an
+identical-brief bakeoff the same day. It is that every property that makes it better for live
+research makes it *unsound for a time-frozen capsule*:
+
+| Requirement here | Brave HTTP API (current) | google-search MCP |
+|---|---|---|
+| Bound documents to <= T | `freshness=2000-01-01to<DM_ASOF>`, by construction | `strict_dates` filters on **index date, not document date**; index date can postdate T |
+| No live present-day fetch | search returns indexed snippets only | `with_content=True` performs a **live page load** — today's page, not T's. Exactly what `dm_wayback_fetch` exists to avoid |
+| Injectable freshness bound | raw HTTP, we own the query string | fixed MCP schema — **the same objection that killed the v0 plan of proxying the brave-search MCP** (query/count/offset only, nothing to inject) |
+| Player-visible output allowlist | 4 fields; `query` echo object deliberately dropped as a present-day context vector | returns `rank`/`host`/**`total_matches`** — and `total_matches` is a present-day index estimate, i.e. a leak scalar |
+| Credential discipline | key header-only, never URL/log/cache | authenticates via a **present-day logged-in browser session** |
+
+Note the third row is the *same* finding as the 07.08 recon already recorded in
+`src/native/search.ts` — an MCP downstream cannot carry the freshness bound. That recon
+generalises: it is an argument against proxying *any* search MCP here, not against Brave's
+specifically. Should a future channel expose document-date bounding over raw HTTP, the
+evaluation reopens on that axis alone.
+
+Unchanged by this: the accepted tier-1b **ranking leak** (documents are date-bounded, their
+*order* is still today's ranker). No candidate channel closes it, so it is not a differentiator.
+
+> ### ⚠️ CORRECTION 11.08.2026 — row 3 above is wrong, on both sides
+>
+> Written during P7, which had to introspect tool schemas properly and found this by doing it.
+> **The conclusion of this section survives; the bindability argument for it does not.**
+>
+> **The brave half is falsified.** Asked directly via `mcp-inspector`, the brave-search MCP
+> server's own `tools/list` reports **15 arguments on `brave_web_search`, including
+> `freshness`** — typed `anyOf` over the `pd|pw|pm|py` enum and a `YYYY-MM-DDtoYYYY-MM-DD`
+> pattern, i.e. exactly the range syntax `dm_search` uses against the raw HTTP API. pi's
+> on-disk metadata cache agrees. What reports `query`/`count`/`offset` only is **Claude Code's
+> presented schema for that server**, while that same presented tool's description still
+> advertises "freshness controls" — and that description-vs-schema contradiction is the tell.
+> The reduction is server-specific, not channel-wide: `google_search` came through the same
+> Claude channel with `before`, `after`, `freshness` and `strict_dates` intact. Brave's raw
+> `tools/list` payload is ~249K characters; size is the likely trigger, mechanism unproven.
+>
+> So the 07.08 recon almost certainly read the harness's rendered tool list rather than the
+> server's. **The generalisation it was promoted into — "an argument against proxying *any*
+> search MCP here" — does not hold and must not be relied on.** Re-derive from server-level
+> schemas if the question comes up again.
+>
+> **The google half is internally inconsistent.** Row 3 says google-search offers nothing to
+> inject; row 1 of the same table describes its `strict_dates` behaviour. Both cannot be true,
+> and row 1 is the correct one.
+>
+> **What still stands, unaffected:** the rejection of `google-search` for this repo rests on
+> rows 1, 2, 4 and 5 — index-date rather than document-date filtering, `with_content` performing
+> a live present-day page load, `total_matches` as a present-day index estimate and therefore a
+> leak scalar, and present-day logged-in browser-session auth. None of those are about
+> bindability, so the carve-out keeping `dm_search` on the Brave HTTP API is unchanged. Native
+> also buys a hard four-field output allowlist that a proxied downstream would not.
+>
+> Method consequence, now binding on the compiler: **classify from the server's own
+> `tools/list`, obtained by spawning it — never from the tool list a host harness presents.**
+> See `skill/dm-creator/references/classification.md`.
+
 ## Where to pick up (cortex task 446de4e5, active)
 
 P7 = the DM-creator compiler skill (deliberately NOT started: owner-heavy design feeding the
