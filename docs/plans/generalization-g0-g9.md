@@ -136,25 +136,45 @@ genuinely needs the egress floor (G3). File at `docs/results/g0-2-claude-hook-po
 honest statement of what the majority archetype's hooks cannot reach, which motivates the
 egress-floor requirement in the contract.
 
-### G0.3 — CodeWhale reach probe (settles decision 1's A-lane choice)
-**Goal.** CodeWhale's documented hook surface (11 events; `tool_call_before` with
-`decision: allow|deny|ask` + `updatedInput`; `message_submit`; `shell_env`) is
-Claude-shaped, and two properties decide its fitness. Documented-but-unverified:
-`tool_call_after` is observer-only (no result substitution) and "no hooks fire on
-`codewhale exec` (headless)". Undocumented-but-present-in-binary: a `before_api_request`
-string the docs never mention.
-**Run.** (a) a `tool_call_before` hook that denies and one that rewrites `updatedInput`,
-under interactive `run`, non-interactive `run`, and `exec` — which invocation modes fire
-hooks at all; (b) probe whether any config shape binds `before_api_request`; (c) player-lane
-fitness facts from the same session: deepseek-v4-pro routing, sandbox/`strict_tool_mode`
-behavior, clock/ambient content in a captured transcript.
-**Measure.** Hook-fire matrix by invocation mode; substitution verdict; payload-seam
-verdict; player-lane notes.
-**Pass / fail-routing.** Hooks fire in a headless-usable mode AND deny+mutate confirmed →
-CodeWhale becomes the G2 reference lane (Claude Code demoted to a compatibility note —
-CodeWhale ships `CLAUDE_PLUGIN_COMPAT.md`, one adapter shape serves both). Hooks TUI-only →
-CodeWhale is out as a DM lane but may still win as PLAYER harness (OSS, deepseek-native,
-sandboxed); Claude Code stays the G2 target.
+### G0.3 — CodeWhale reach probe — RUN 13.08.2026, results folded in
+**What was probed.** CodeWhale v0.9.7 (fresh install, zai/GLM-5.2 live): the hook-fire
+matrix by invocation mode, `updatedInput` substitution, the undocumented
+`before_api_request` binary string, and the ambient-date channel.
+
+**Results.**
+- **Fire matrix.** `codewhale exec` (headless): zero hooks fire — a true negative, the
+  identical instrumentation fired in the TUI. TUI: `session_start`, `tool_call_before`
+  (tool name + full args JSON, ahead of the approval layer), `turn_end` all fire. Hooks
+  are gated on workspace trust (stated at onboarding, "Trust … enables workspace tools
+  and hooks"). **Escape hatch, proven live: a PTY-driven TUI (isession) runs headlessly
+  with hooks fully active** — the retrocast runner can take that path; no fork needed.
+- **`updatedInput` substitution: CONFIRMED end-to-end.** A `tool_call_before` hook
+  rewrote the model's `echo hookprobe-original` to `echo hookprobe-REWRITTEN`; the
+  approval dialog displayed the rewritten command (the rewrite lands upstream of
+  approval), the shell executed it, and — the DM-relevant property — **the player's
+  context retained its original args**. Bonus live finding: GLM-5.2 noticed the
+  output/input mismatch and flagged it unprompted — a live demonstration of the
+  player-meta-inference channel when a rewrite produces observable contradictions.
+  DM rewrites (time-bound injection) are semantically invisible and do not have this
+  problem, but the probe is the standing reminder to leak-probe for it.
+- **`before_api_request` is NOT a hook seam.** Its single binary occurrence sits among
+  sub-agent lifecycle strings ("cancelled mid-request", "forked subagent:", "step:") —
+  a cancellation-timing label. Independently, the config schema rejects
+  `event = "before_api_request"` (strict enum; parse failure, clean parse once removed).
+  No payload reach at the hook layer, as documented.
+- **Ambient channel, mapped from inside.** The chat itself, asked with no tools, quoted
+  its source verbatim: a `<turn_meta>` block attached per-turn to the user message —
+  `Current local date: 2026-08-13` plus workspace, permission posture, sandbox posture,
+  with a `<turn_meta_unchanged />` carry-forward marker. Client-side, named block, MIT
+  source: closable by a small patch or config, not an egress proxy.
+
+**Routing (per owner ruling 13.08).** Result substitution stays absent at the hook layer
+and stops mattering: the adapter design is hook-as-diverter — `tool_call_before`
+deny/rewrite routes calls into the central DM proxy tool, which returns DM-shaped results
+as its ordinary output. The DM stays out of discovery and calling. CodeWhale is viable as
+the A-lane reference via the PTY-driven-TUI path and remains the leading player-harness
+candidate (deepseek-native, sandboxed, OSS-auditable clock). Decision 1 remains the
+owner's call; both probes it depended on are now settled.
 **Knowledge-pack byproduct.** `docs/porting/codewhale-hook-power.md`.
 
 ---
