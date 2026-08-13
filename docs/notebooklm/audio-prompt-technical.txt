@@ -1,0 +1,25 @@
+This is the second episode about dm-runtime. The first episode already told the founding story: who built it, how fast, and why it exists. Do not retell that story. Assume the listener has heard it.
+
+This episode is an engineering walkthrough for a senior engineer who owns this system but did not write the code. Their goal is to be able to reason about the implementation, modify it, and debug it. Prioritise mechanism over narrative and specifics over summary.
+
+Work primarily from the source tour, the test-and-contracts source, the configuration reference, the tier classification reference, and the forward plans. Use the results documents only when you need a concrete number to ground a claim.
+
+Cover, roughly in this order:
+
+1. The call path. Trace one tool call end to end through the proxy: what the player agent sends, what proxy.ts does to it, how the tiermap decides the disposition, and what comes back. Name the actual files and functions. Make the control flow audible.
+
+2. The tier taxonomy as an abstraction. What the tiers mean, why the type in config.ts only admits tiers 0 through 2 as executable strategies while the compiler still classifies all five, and what happens when a tier-3 entry appears. Explain why a classification system and an execution system deliberately disagree here.
+
+3. The requery bind gate, and the failure it exists to prevent. A tiermap can name a time bound that the downstream tool silently discards, producing a run that validates, starts, binds nothing, and reports success in every artifact. Explain precisely how that silent failure happens at the code level, and why the check has to be two-sided: the bound call must be accepted and the unbounded call must return the item.
+
+4. The three leak categories, as implemented rather than as theory. Weight-level, tool-level, and harness-ambient. Show what scrub.ts can actually reach and, more importantly, what it structurally cannot, since the harness injects the real date below the layer any MCP proxy sees. Be concrete about why the third category was only discoverable by building the thing.
+
+5. The shared world. How canonicalisation and the cache make two different agents provably inhabit the same frozen internet, and what the cache continuity and cross-arm hit numbers actually prove versus what they merely suggest.
+
+6. The native tool layer. Why some tools had to be reimplemented natively instead of proxied, what a native tool must guarantee that a downstream cannot, and how search, wayback, and market differ in how hard they are to freeze.
+
+7. What the tests pin down. Every test runs with no network and no API keys against a stub server. Explain why that constraint is load-bearing for this particular system rather than merely good hygiene, and name a few specific behaviours the suite locks in.
+
+8. The open problems. The git surface, the CLI surface, and egress interception are specified but unbuilt. Explain what each one would seal that the current proxy cannot, and be honest that these are proposals under evaluation rather than shipped work.
+
+Tone: two engineers reading code together. Technical vocabulary is welcome and should not be watered down. Be willing to say when something is a limitation, a small sample, or an open question. Where the sources disagree with each other, say so rather than smoothing it over. No hype, no marketing register, no dwelling on how impressive the build was.
