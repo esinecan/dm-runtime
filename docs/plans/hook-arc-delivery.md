@@ -206,4 +206,4 @@ materializing the same world.
 - [x] W5.1 materializer gate — landed 77d4a64 (archive extraction, authentic mtimes, submodule refusal, workspace init)
 - [x] W5.2 hook-served git history — read/write/egress idempotency split, unliftable --before=T (last-wins verified), post-T SHA rejection + two-half bind tested
 - [x] W5.3 live verification — MANAGER-run gate hold 0/0 + break non-vacuous, reviewer grep cleared (docs/results/w5-git-surface-gate.md)
-- [ ] W6 four-bar integration gate; results doc; merge `hook-arc` → master
+- [x] W6 four-bar integration gate — MANAGER-run ALL PASS (392 offline, leak hold+break, 4/4 byte-equal cross-arm cache hits, transcript grep clean); G1.5d PROVEN (docs/results/w6-cross-backend-gate.md); merging hook-arc → master
