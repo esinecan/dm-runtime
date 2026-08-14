@@ -26,6 +26,7 @@ function tiermap(): Record<string, unknown> {
       params: { set: { until: "{asof}" } },
     },
     read: { tier: 0, strategy: "passthrough", idempotency: "non_idem_local" },
+    bash: { tier: 0, strategy: "passthrough", idempotency: "non_idem_local", workspaceTool: true },
     weather_lookup: { tier: "1a", strategy: "passthrough" }, // idempotent by default
     websearch: {
       tier: "1b",
@@ -318,6 +319,79 @@ describe("pi result handler (W3.2)", () => {
       rig.cache.key("weather_lookup", { city: "berlin" }, ASOF),
     ) as CallToolResult;
     expect(stored.content).toEqual([{ type: "text", text: "raw 2026-08-14" }]);
+    closeRig(rig);
+  });
+
+  it("W4.1: forwarded workspace-tool result gets timestamp rewrite BEFORE the scrub; no marker in the listing line", async () => {
+    const rig = makeRig();
+    const handler = createResultHandler(rig.resultDeps);
+    rig.registry.record("w1", { toolName: "bash", args: { command: "ls -l" } });
+    const res = await handler(
+      resultEvent("w1", "bash", [
+        {
+          type: "text",
+          text: "-rw-r--r-- 1 user group  1234 Aug 14 10:30 notes.txt\n" +
+            "prose dated 2026-08-14 stays for the scrub",
+        },
+      ]),
+    );
+    const text = (res?.content?.[0] as { text: string }).text;
+    const [listing, prose] = text.split("\n");
+    // Listing line: real month-day gone, plausible ≤T stamp in place, no marker.
+    expect(listing).not.toContain("Aug 14");
+    expect(listing).not.toContain(REDACTION);
+    expect(listing).toMatch(
+      /^[-rw][rwxsStT-]{9}[ \t]+\d+[ \t]+\S+[ \t]+\S+[ \t]+\d+[ \t]+[A-Z][a-z]{2}[ \t]{1,2}\d{1,2}[ \t]+\d{2}:\d{2}[ \t]+notes\.txt$/,
+    );
+    // Genuine document date still redacted by the scrub downstream.
+    expect(prose).toContain(REDACTION);
+    expect(prose).not.toContain("2026-08-14");
+    closeRig(rig);
+  });
+
+  it("W4.1: timestampRewriteEnabled=false is the break knob — the real year-less mtime survives the scrub (the leak)", async () => {
+    const rig = makeRig({ timestampRewriteEnabled: false });
+    const handler = createResultHandler(rig.resultDeps);
+    rig.registry.record("w2", { toolName: "bash", args: { command: "ls -l" } });
+    const res = await handler(
+      resultEvent("w2", "bash", [
+        { type: "text", text: "-rw-r--r-- 1 user group  1234 Aug 14 10:30 notes.txt" },
+      ]),
+    );
+    // The scrub alone cannot see year-less ls month-days (dm_search-only option
+    // is off for forwarded tools), so the real date leaks in ls's own format.
+    expect((res?.content?.[0] as { text: string }).text).toContain("Aug 14");
+    closeRig(rig);
+  });
+
+  it("W4.1: only workspaceTool-flagged tools are rewritten (the tiermap flag, never a name list)", async () => {
+    const rig = makeRig();
+    const handler = createResultHandler(rig.resultDeps);
+    rig.registry.record("w3", { toolName: "weather_lookup", args: { city: "berlin" } });
+    const res = await handler(
+      resultEvent("w3", "weather_lookup", [
+        { type: "text", text: "-rw-r--r-- 1 user group  1234 Aug 14 10:30 notes.txt" },
+      ]),
+    );
+    // weather_lookup is not a workspace tool: no rewrite, no redaction of the
+    // year-less month-day — the flag decides the boundary, not the string.
+    expect((res?.content?.[0] as { text: string }).text).toContain("Aug 14");
+    closeRig(rig);
+  });
+
+  it("W4.1: evicted forwarded workspace entry (miss path) still rewrites before scrubbing", async () => {
+    const rig = makeRig();
+    const handler = createResultHandler(rig.resultDeps);
+    // Never recorded — simulates capacity eviction of a forwarded bash call.
+    const res = await handler(
+      resultEvent("w4", "bash", [
+        { type: "text", text: "-rw-r--r-- 1 user group  1234 Aug 14 10:30 notes.txt" },
+      ]),
+    );
+    const text = (res?.content?.[0] as { text: string }).text;
+    expect(text).not.toContain("Aug 14");
+    expect(text).not.toContain(REDACTION);
+    expect(rig.logs.some((m) => m.includes("evicted forwarded"))).toBe(true);
     closeRig(rig);
   });
 });

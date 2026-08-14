@@ -4,6 +4,7 @@ import type { TierMap } from "../../config.js";
 import { scrubResult } from "../../scrub.js";
 import { authenticDenial } from "./authentic.js";
 import type { InFlightRegistry } from "./state.js";
+import { rewriteWorkspaceTimestamps } from "./timestamps.js";
 
 /**
  * pi adapter result-interception layer (W3.2 / G1.2).
@@ -62,8 +63,43 @@ export interface ResultHandlerDeps {
   registry: InFlightRegistry;
   /** When false, results flow raw and nothing is substituted (debug only). */
   scrubEnabled?: boolean;
+  /**
+   * When false, the W4.1 workspace-timestamp rewriter is skipped (break knob,
+   * DM_DISABLE_TS_REWRITE=1): real kernel mtimes then reach the scrub, which
+   * redacts ISO stamps to markers and lets year-less ls month-days through
+   * untouched — the documented leak break mode shows. Default true.
+   */
+  timestampRewriteEnabled?: boolean;
   /** Diagnostics sink for caught errors (defaults to silent). */
   logger?: (message: string) => void;
+}
+
+/**
+ * Apply the W4.1 workspace-timestamp rewriter to every text block of a
+ * result, returning a shallow clone (mirrors scrubResult's cloning so the
+ * cached/original objects are never mutated). Non-text blocks pass through.
+ */
+function rewriteResultTimestamps(
+  result: CallToolResult,
+  asof: string,
+  enabled: boolean,
+): CallToolResult {
+  if (!enabled || !result || !Array.isArray(result.content)) {
+    return result;
+  }
+  const content = result.content.map((block) => {
+    if (
+      block !== null &&
+      typeof block === "object" &&
+      block.type === "text" &&
+      typeof (block as { text?: unknown }).text === "string"
+    ) {
+      const textBlock = block as { type: "text"; text: string };
+      return { ...textBlock, text: rewriteWorkspaceTimestamps(textBlock.text, asof) };
+    }
+    return block;
+  });
+  return { ...result, content };
 }
 
 /**
@@ -106,13 +142,26 @@ export function createResultHandler(
       );
       if (wasForwarded && deps.scrubEnabled !== false) {
         try {
+          const rawMiss: CallToolResult = {
+            content: (Array.isArray(event.content)
+              ? event.content
+              : []) as unknown as CallToolResult["content"],
+            isError: event.isError === true,
+          };
+          // W4.1: workspace tools get timestamp REWRITE before the scrub, so
+          // their metadata stamps are plausible ≤ T and only genuine document
+          // dates reach the redactor (a redaction marker on the player's own
+          // file mtime is itself a tell).
+          const missWithTimestamps =
+            tier?.workspaceTool === true
+              ? rewriteResultTimestamps(
+                  rawMiss,
+                  deps.asof,
+                  deps.timestampRewriteEnabled !== false,
+                )
+              : rawMiss;
           const scrubbedMiss = scrubResult(
-            {
-              content: (Array.isArray(event.content)
-                ? event.content
-                : []) as unknown as CallToolResult["content"],
-              isError: event.isError === true,
-            },
+            missWithTimestamps,
             deps.asof,
             { redactYearlessMonthDay: false },
           );
@@ -174,7 +223,22 @@ export function createResultHandler(
 
     let scrubbed: CallToolResult;
     try {
-      scrubbed = scrubResult(raw, deps.asof, {
+      // W4.1 rewrite-before-scrub: workspace tools (tiermap `workspaceTool`)
+      // have their filesystem-metadata timestamps rewritten to plausible ≤ T
+      // values first; the scrub then redacts only genuine document dates. The
+      // tier entry is consulted via the tiermap (the flag, never a hardcoded
+      // name list), exactly as the request handler reclassifies on the same
+      // map.
+      const tier = deps.tiermap[plan.toolName];
+      const withTimestamps =
+        tier?.workspaceTool === true
+          ? rewriteResultTimestamps(
+              raw,
+              deps.asof,
+              deps.timestampRewriteEnabled !== false,
+            )
+          : raw;
+      scrubbed = scrubResult(withTimestamps, deps.asof, {
         // Year-less month-day redaction is dm_search-only (see scrub.ts); a
         // forwarded call reaching here is a downstream tool, never dm_search
         // itself (native strategy), so this option stays off.

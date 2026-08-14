@@ -56,6 +56,10 @@ import { authenticDenial } from "./authentic.js";
  *                        gate runs use a temp cwd)
  *   DM_CACHE_DIR         response cache dir (default <repo>/.cache)
  *   DM_DISABLE_SCRUB     =1 debug: no scrubbing (leak-probe break mode)
+ *   DM_DISABLE_TS_REWRITE =1 debug: no W4.1 workspace-timestamp rewriting
+ *                        (break knob; the real mtime then reaches the scrub,
+ *                        which redacts ISO stamps and lets year-less ls
+ *                        month-days through — the documented W4.1 leak)
  *   DM_DISABLE_CHANNEL_GUARDS (=1 read inside channels.ts, break knob)
  *   DM_LOG_FILE          log to this file instead of stderr
  *   BRAVE_API_KEY        required when the tiermap maps dm_search (fail-closed,
@@ -115,6 +119,8 @@ export interface DmExtensionDeps {
   /** Exposed name (dm_*) -> native tool instance. */
   readonly nativeByExposed: ReadonlyMap<string, NativeTool>;
   readonly scrubEnabled: boolean;
+  /** W4.1: false under DM_DISABLE_TS_REWRITE=1 (break knob). */
+  readonly tsRewriteEnabled: boolean;
   readonly logger: (message: string) => void;
   readonly registry: InFlightRegistry;
 }
@@ -215,6 +221,14 @@ export function buildDepsFromEnv(
     logger("WARNING: DM_DISABLE_SCRUB is set — scrubbing is OFF (debug only)");
   }
 
+  // --- W4.1 workspace-timestamp rewrite knob (same pattern as W2/W3.4) ---
+  const tsRewriteEnabled = !truthyEnv(env["DM_DISABLE_TS_REWRITE"]);
+  if (!tsRewriteEnabled) {
+    logger(
+      "WARNING: DM_DISABLE_TS_REWRITE is set — workspace timestamp rewriting is OFF (debug only; W4.1 break mode shows the real-mtime leak)",
+    );
+  }
+
   // --- cache dir (fail-closed: unreadable or unwritable aborts) ---
   const cacheRaw = env["DM_CACHE_DIR"] ?? join(repoRoot, ".cache");
   const cacheDir = isAbsolute(cacheRaw) ? cacheRaw : join(repoRoot, cacheRaw);
@@ -251,6 +265,7 @@ export function buildDepsFromEnv(
     cacheDir,
     nativeByExposed,
     scrubEnabled,
+    tsRewriteEnabled,
     logger,
     registry: new InFlightRegistry(),
   };
@@ -388,6 +403,7 @@ export function createDmExtension(pi: PiApiSubset, deps: DmExtensionDeps): Regis
     cache: deps.cache,
     registry: deps.registry,
     scrubEnabled: deps.scrubEnabled,
+    timestampRewriteEnabled: deps.tsRewriteEnabled,
     logger: deps.logger,
   });
   on("tool_result", resultHandler as unknown as (...args: never[]) => unknown);

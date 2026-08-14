@@ -20,6 +20,15 @@ export interface TierEntry {
   /** Defaults to "idempotent" when absent (v0-compat: all existing configs are read-only tools). */
   idempotency: Idempotency;
   params?: Record<string, unknown>;
+  /**
+   * True when the tool's forwarded result is WORKSPACE FILESYSTEM CONTENT
+   * (bash, ls, read, grep, find, write, edit) whose kernel-rendered
+   * timestamps must be REWRITTEN to ≤ T at the tool_result layer (W4.1
+   * clock-oracle close, src/adapters/pi/timestamps.ts) rather than redacted.
+   * Only meaningful on `passthrough` (the forwarded strategy that executes
+   * real workspace tools); validated at load (see validateWorkspaceTool).
+   */
+  workspaceTool?: boolean;
 }
 
 export type Tier = 0 | "1a" | "1b" | 2;
@@ -161,13 +170,22 @@ export function validateTiermap(raw: unknown): TierMap {
     if (params !== undefined && !isPlainObject(params)) {
       throw new ConfigError(`tiermap["${toolName}"].params must be an object if present`);
     }
+    const workspaceTool = value["workspaceTool"];
+    if (workspaceTool !== undefined && typeof workspaceTool !== "boolean") {
+      throw new ConfigError(
+        `tiermap["${toolName}"].workspaceTool must be a boolean (got ${fmt(workspaceTool)})`,
+      );
+    }
     validateParams(toolName, strategy as Strategy, params);
     validateIdempotency(toolName, idempotency, strategy as Strategy);
+    validateWorkspaceTool(toolName, workspaceTool as boolean | undefined, strategy as Strategy);
     out[toolName] = {
       tier: tier as Tier,
       strategy: strategy as Strategy,
       idempotency,
       params: params !== undefined ? (params as Record<string, unknown>) : undefined,
+      workspaceTool:
+        workspaceTool !== undefined ? (workspaceTool as boolean) : undefined,
     };
   }
   return out;
@@ -198,6 +216,27 @@ function validateIdempotency(
   ) {
     throw new ConfigError(
       `tiermap["${toolName}"]: idempotency "non_idem_local" requires strategy "passthrough" or "deny" (got "${strategy}")`,
+    );
+  }
+}
+
+/**
+ * Cross-field rule for `workspaceTool` (W4.1): the flag marks tools whose
+ * FORWARDED results are workspace filesystem content, and only `passthrough`
+ * executes a real workspace tool. On `requery`/`resource`/`native`/`deny` the
+ * flag has no meaning — a requery re-binds args of a data tool, resource and
+ * native execute frozen in-process period data, deny executes nothing — so a
+ * true value is a config mistake and fails closed at load, exactly like the
+ * idempotency × strategy rules above.
+ */
+function validateWorkspaceTool(
+  toolName: string,
+  workspaceTool: boolean | undefined,
+  strategy: Strategy,
+): void {
+  if (workspaceTool === true && strategy !== "passthrough") {
+    throw new ConfigError(
+      `tiermap["${toolName}"]: workspaceTool requires strategy "passthrough" (got "${strategy}")`,
     );
   }
 }

@@ -237,6 +237,7 @@ describe("config/pi-pilot/tiermap.json", () => {
       tier: 0,
       strategy: "passthrough",
       idempotency: "non_idem_local",
+      workspaceTool: true,
     });
     expect(map["dm_search"]).toEqual({ tier: "1b", strategy: "native", idempotency: "idempotent" });
   });
