@@ -292,8 +292,18 @@ export function createChannelGuards(deps: ChannelGuardDeps): {
         kept.push(scrubMessage(m, deps.asof));
       }
 
+      // Build the FULL filtered array: the already-approved prefix exactly as
+      // pi currently holds it (byte-identical per the prefix check above) plus
+      // the filtered/scrubbed tail. pi's emitContext REPLACES the entire
+      // message array with this handler's return value (verified live 14.08 in
+      // extensions/runner.js, by the W4.2 probe: with only the tail returned,
+      // every multi-step session 400s on the SECOND LLM call — history
+      // dropped, "messages parameter is illegal"). The prefix objects come
+      // from the incoming array, which IS what we returned last call, so they
+      // are already scrubbed.
+      const keptFull: GuardedMessage[] = [...msgs.slice(0, prior.length), ...kept];
       approvedPrefix = [...prior, ...kept.map(serialize)];
-      return { messages: kept };
+      return { messages: keptFull };
     } catch (err) {
       deps.logger?.(
         `context guard error — refusing full context (fail-closed): ${(err as Error)?.message ?? String(err)}`,

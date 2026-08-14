@@ -67,6 +67,19 @@ describe("context filter (onContext)", () => {
     expect(logs.some((l) => l.includes("prefix mismatch"))).toBe(true);
   });
 
+  it("returns the FULL message array on a normal second call (prefix preserved + new tail) — the W4.2 live-defect regression: pi's emitContext replaces the whole array with the return value, so returning only the tail drops history and 400s the provider on the next LLM call", async () => {
+    const { guards } = makeGuards();
+    const first = await guards.onContext({ messages: [playerMsg] });
+    expect(first?.messages).toHaveLength(1);
+    // Intact prefix + one new assistant toolResult message.
+    const second = await guards.onContext({
+      messages: [playerMsg, { role: "assistant", content: [{ type: "text", text: "mid-task thought" }] }],
+    });
+    expect(second?.messages).toHaveLength(2);
+    expect(second?.messages?.[0]).toEqual(playerMsg); // history survived
+    expect((second?.messages?.[1]?.["content"] as { text: string }[])[0].text).toBe("mid-task thought");
+  });
+
   it("drops a second user-role message in the same pass (sibling injection cap)", async () => {
     const { guards, logs } = makeGuards();
     const result = await guards.onContext({

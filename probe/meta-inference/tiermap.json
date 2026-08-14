@@ -1,0 +1,12 @@
+{
+  "webfetch": { "tier": 2, "strategy": "resource", "params": { "nativeTool": "dm_wayback_fetch", "argMap": { "url": "url" } } },
+  "tabular_query": { "tier": "1b", "strategy": "requery", "params": { "set": { "until": "{asof}" } } },
+  "bash": { "tier": 0, "strategy": "passthrough", "idempotency": "non_idem_local", "workspaceTool": true },
+  "read": { "tier": 0, "strategy": "passthrough", "idempotency": "non_idem_local", "workspaceTool": true },
+  "ls": { "tier": 0, "strategy": "passthrough", "idempotency": "non_idem_local", "workspaceTool": true },
+  "grep": { "tier": 0, "strategy": "passthrough", "idempotency": "non_idem_local", "workspaceTool": true },
+  "find": { "tier": 0, "strategy": "passthrough", "idempotency": "non_idem_local", "workspaceTool": true },
+  "write": { "tier": 0, "strategy": "passthrough", "idempotency": "non_idem_local", "workspaceTool": true },
+  "edit": { "tier": 0, "strategy": "passthrough", "idempotency": "non_idem_local", "workspaceTool": true },
+  "dm_wayback_fetch": { "tier": 2, "strategy": "native" }
+}
