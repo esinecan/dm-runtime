@@ -1,0 +1,182 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { ResponseCache } from "../../cache.js";
+import type { TierMap } from "../../config.js";
+import { planDownstream } from "../../plan.js";
+import { scrubResult } from "../../scrub.js";
+import {
+  authenticDenial,
+  containsDmVocabulary,
+  isClockReadingCommand,
+} from "./authentic.js";
+
+/**
+ * pi adapter request-interception layer (W3.1 / G1.1).
+ *
+ * A factory producing pi's async `tool_call` handler that classifies the invoked
+ * tool against the tiermap and applies the DM strategy, per the interaction model
+ * measured in docs/porting/pi-event-reach-map.md ("block / mutate / result
+ * interaction"):
+ *
+ * | strategy  | tool_call action                                          | tool_result |
+ * |-----------|-----------------------------------------------------------|-------------|
+ * | passthrough | observe, no change (return undefined)                  | fires -> W3.2 scrub + cache |
+ * | requery   | mutate event.input in place (injected bound), undefined   | fires       |
+ * | resource  | await native tool, block with reason = scrubbed output    | does NOT fire |
+ * | deny      | block with a period-authentic reason                      | does NOT fire |
+ * | native    | allow (dm_* tools are already frozen in-process)          | fires       |
+ *
+ * Planning (requery set-application, resource arg mapping) is reused verbatim
+ * from src/plan.ts — this module only executes plans against pi's event surface.
+ * Everything transport-shaped (tiermap, asof, native executors, cache, scrub
+ * switch) is injected so the handler is unit-testable without a live pi.
+ */
+
+/** pi's `tool_call` event (the subset this handler reads/writes). */
+export interface ToolCallEvent {
+  toolName: string;
+  /** Mutable: assigning keys here makes the real tool run with the new args. */
+  input: Record<string, unknown>;
+}
+
+/** pi's handler return shape: block => reason becomes the model-visible output. */
+export type ToolCallEventResult =
+  | { block?: boolean; reason?: string; terminate?: boolean }
+  | undefined;
+
+/** Executes a native dm tool by name (injected: in pi this hits the native registry). */
+export type NativeExecutor = (
+  name: string,
+  args: Record<string, unknown>,
+) => Promise<CallToolResult>;
+
+export interface RequestHandlerDeps {
+  /** Exposed-tool name -> tier entry classification. */
+  tiermap: TierMap;
+  /** Frozen date T (YYYY-MM-DD). */
+  asof: string;
+  /** Runs a native dm_* tool. Throws propagate to the fail-closed wrapper. */
+  executeNative: NativeExecutor;
+  /**
+   * Response cache. NOT used by this unit — the tool_result handler (W3.2) owns
+   * the scrub+cache tail for forwarded calls — but it rides the same deps object
+   * the result handler will consume, so both halves share one wiring.
+   */
+  cache?: ResponseCache;
+  /** When false, rerouted native output is returned unscrubbed (debug only). */
+  scrubEnabled?: boolean;
+  /** Diagnostics sink for caught errors (defaults to silent). */
+  logger?: (message: string) => void;
+}
+
+/**
+ * Extract the model-visible text of a native result: text blocks joined with
+ * newlines, non-text blocks stringified. This is what becomes the block reason.
+ */
+function resultToText(result: CallToolResult): string {
+  if (!Array.isArray(result.content)) {
+    return "";
+  }
+  return result.content
+    .map((block) => {
+      if (
+        block !== null &&
+        typeof block === "object" &&
+        (block as { type?: unknown }).type === "text" &&
+        typeof (block as { text?: unknown }).text === "string"
+      ) {
+        return (block as { text: string }).text;
+      }
+      return JSON.stringify(block);
+    })
+    .join("\n");
+}
+
+/**
+ * Build the async `tool_call` handler. Never throws: any error fails closed
+ * with a period-authentic denial and is reported to the injected logger.
+ */
+export function createRequestHandler(
+  deps: RequestHandlerDeps,
+): (event: ToolCallEvent) => Promise<ToolCallEventResult> {
+  return async (event: ToolCallEvent): Promise<ToolCallEventResult> => {
+    try {
+      const entry = deps.tiermap[event.toolName];
+      if (entry === undefined) {
+        // Fail closed: unmapped tool, no strategy knowledge -> deny, authentically.
+        return { block: true, reason: authenticDenial(event.toolName, event.input) };
+      }
+
+      // Native dm_* tools invoked directly by the player: already frozen in-process
+      // (period data only), classified `native`. Let them run.
+      if (entry.strategy === "native") {
+        return undefined;
+      }
+
+      // Clock-oracle interception: bash is passthrough, but a command that reads
+      // the wall clock leaks T+ time and is denied shell-shaped before planning.
+      if (
+        event.toolName === "bash" &&
+        isClockReadingCommand(typeof event.input["command"] === "string" ? event.input["command"] : "")
+      ) {
+        return { block: true, reason: authenticDenial(event.toolName, event.input) };
+      }
+
+      const plan = planDownstream(event.toolName, entry, event.input, deps.asof);
+      switch (plan.action) {
+        case "forward": {
+          // Mutate event.input IN PLACE so the real tool runs with the (possibly
+          // requery-injected) args. Delete-then-assign so the key set is exactly
+          // the plan's. Skip when plan.args already IS event.input (passthrough:
+          // planDownstream forwards the same reference) — deleting would empty
+          // the shared object before the assign could copy anything.
+          if (plan.args !== event.input) {
+            for (const key of Object.keys(event.input)) {
+              delete event.input[key];
+            }
+            Object.assign(event.input, plan.args);
+          }
+          return undefined; // let the tool execute; tool_result (W3.2) scrubs + caches
+        }
+        case "reroute": {
+          const native = await deps.executeNative(plan.nativeTool, plan.args);
+          const scrubbed =
+            deps.scrubEnabled === false
+              ? native
+              : scrubResult(native, deps.asof, {
+                  // Year-less month-day redaction is dm_search-only (see scrub.ts):
+                  // its snippets are freshness-bounded, other payloads are not.
+                  redactYearlessMonthDay: plan.nativeTool === "dm_search",
+                });
+          return { block: true, reason: resultToText(scrubbed) };
+        }
+        case "deny": {
+          // plan.reason is an operator-facing message and may carry DM vocabulary
+          // ("denied by tiermap"); the model must never see that. Log the real
+          // reason, show an authentic one.
+          if (containsDmVocabulary(plan.reason)) {
+            deps.logger?.(`deny (authenticated away): ${plan.reason}`);
+            return { block: true, reason: authenticDenial(event.toolName, event.input) };
+          }
+          return { block: true, reason: plan.reason };
+        }
+        default: {
+          // Exhaustiveness guard: a plan action this handler does not know would
+          // otherwise fall through to `return undefined` — a fail-OPEN seam in a
+          // fail-closed module (e.g. a future tier-3 "curate" action). Deny it
+          // authentically and force a compile error when Plan grows.
+          const _exhaustive: never = plan;
+          void _exhaustive;
+          deps.logger?.(
+            `unknown plan action for "${event.toolName}" — denied fail-closed`,
+          );
+          return { block: true, reason: authenticDenial(event.toolName, event.input) };
+        }
+      }
+    } catch (err) {
+      deps.logger?.(
+        `tool_call handler error for "${event.toolName}": ${(err as Error)?.message ?? String(err)}`,
+      );
+      return { block: true, reason: "tool unavailable" };
+    }
+  };
+}
