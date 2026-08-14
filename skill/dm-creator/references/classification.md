@@ -42,6 +42,46 @@ A tool can be honestly tier 1a and still have nothing to bind to. When Q3 fails,
 tier stands as a classification but the strategy cannot be `requery` — it must become a
 native tool, a `resource` reroute onto one, or `deny`.
 
+## The fourth question: idempotency
+
+Added 14.08.2026 as a fourth axis, after the hook arc found the cache silently
+assuming it. The question: **does calling this tool twice with the same args, observed
+from outside, produce the same world?** Three answers:
+
+- `idempotent` — yes. Read-only tools, pure computations. The default, and the
+  implicit assumption every v0 config was written under.
+- `non_idem_local` — it mutates only the player's own workspace: a file write, a local
+  commit. The world outside the capsule is untouched, but replay is not equivalent.
+- `non_idem_egress` — it mutates or contacts the world outside the capsule: push,
+  install, POST. Not executable in a sealed run at all.
+
+**What derives from it: only idempotent calls participate in the shared-world cache.**
+The `(tool, args, T)` key triple silently assumes idempotency: a cache hit asserts
+"you already ran this, the world is already in that state, here is the result." For a
+mutation that assertion is false twice over. Replaying one arm's mutation result to
+another arm is nonsense — the second arm would believe it mutated when nothing
+happened at its own site. And caching a mutation reintroduces the mock-cache-
+contamination hazard class from P5, where a stale fixture impersonates a live world.
+So `non_idem_local` executes real, uncached, per-arm: every call reaches the
+downstream, and nothing is written. `non_idem_egress` is denied outright — until a
+curator exists, nothing in the runtime may execute it.
+
+The runtime enforces this at call time in `DmProxy.dispatch` (`src/proxy.ts`): a
+non-idempotent entry skips the cache read and forces `cacheable = false` regardless of
+strategy. A debug knob `DM_DISABLE_IDEM_GUARD=1` disables the guard so the leak probe
+can prove it is load-bearing; startup logs a loud warning when it is set.
+
+**The load-time rules** (mirrored exactly in `validateIdempotency`, `src/config.ts`,
+fail-closed, error names the tiermap key):
+
+- `non_idem_egress` requires `strategy === "deny"`.
+- `non_idem_local` requires strategy `passthrough` or `deny` — a mutation cannot be
+  requeried, resource-swapped, or natively reimplemented.
+- `idempotent` combines with any strategy — no new rule.
+
+An absent `idempotency` field defaults to `idempotent`, which keeps every existing
+config loading: v0 configs are all read-only tools, so the default is also the truth.
+
 ## Tier table, against what the runtime can actually execute
 
 | Tier | Backing data | Strategy | Executable today |

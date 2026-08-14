@@ -1,0 +1,39 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node C:/Users/yepis/dev/dm-runtime/probe/claude-hooks/hooks/pre-bash.mjs",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node C:/Users/yepis/dev/dm-runtime/probe/claude-hooks/hooks/post-bash.mjs",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node C:/Users/yepis/dev/dm-runtime/probe/claude-hooks/hooks/prompt-inject.mjs",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

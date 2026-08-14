@@ -26,7 +26,10 @@ describe("WaybackFetch (mocked HTTP)", () => {
       return {
         status: 200,
         body: "<html><head><style>x{}</style></head><body><script>var z=1;</script>" +
-          "<p>Hello page text dated 2024-05-05.</p></body></html>",
+          "<p>Hello page text dated 2024-05-05. The paper carried the usual reports: " +
+          "the harvest had come in ahead of expectations, the markets closed calm, " +
+          "and the evening concert in the central square drew a large but orderly " +
+          "crowd that stayed until the band had played itself out.</p></body></html>",
       };
     });
     const tool = new WaybackFetch(fetcher);
@@ -79,7 +82,8 @@ describe("WaybackFetch (mocked HTTP)", () => {
           ]),
         };
       }
-      return { status: 200, body: "<p>later snapshot body</p>" };
+      return { status: 200, body: "<p>later snapshot body. The report was short but " +
+        "complete, and the editor signed it off before noon.</p>" };
     });
     const tool = new WaybackFetch(fetcher);
     const res = await tool.execute({ url: "https://example.com/" }, { asof: ASOF });

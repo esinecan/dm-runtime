@@ -189,21 +189,21 @@ materializing the same world.
 
 ## Register
 
-- [ ] W0 scaffolding: endpoint health, isession check, queue primed, branch `hook-arc`
-- [ ] W0 gate: trivial brief round-trips the pipeline
-- [ ] W1.1 pi hook-reach audit (a)–(e) proven by transcript grep
-- [ ] W1.2 Claude Code hook probe (i)–(iii) recorded
-- [ ] W1.3 capability matrix committed, every cell probe-backed
-- [ ] W2.1 idempotency classification + type enforcement, tests green
-- [ ] W2.2 cache-policy break-test: hold + break proven
-- [ ] W3 G1.1 request interception gate
-- [ ] W3 G1.2 result substitution + cache gate
-- [ ] W3 G1.3 payload close gate (P11.2 retired on pi; note in REVIEW/CHRONICLE)
-- [ ] W3 G1.4 injection census + channel probe hold + break
-- [ ] W4.1 clock-oracle close: hold + break
-- [ ] W4.2 meta-inference probe: hold + break
-- [ ] W4.3 SPA detection: zero silent blanks, zero false positives
-- [ ] W5.1 materializer gate
-- [ ] W5.2 hook-served git history gate (incl. idempotency split end-to-end)
-- [ ] W5.3 live verification grep clean
-- [ ] W6 four-bar integration gate; results doc; merge `hook-arc` → master
+- [x] W0 scaffolding: endpoint health, isession check, queue primed, branch `hook-arc`
+- [x] W0 gate: trivial brief round-trips the pipeline
+- [x] W1.1 pi hook-reach audit (a)–(e) proven by transcript grep — ALL FIVE CONFIRMED, see docs/porting/pi-event-reach-map.md. Findings: zai payload is OpenAI-shaped (messages[], no top-level system) → G1.3 must target messages[]; meta-inference tell fired live on GLM-5.2 → pre-validates W4.2
+- [x] W1.2 Claude Code hook probe (i)–(iii) recorded — see docs/results/g0-2-claude-hook-power.md. CC 2.1.150: deny ✓, input-rewrite (updatedInput) ✓ UNDOCUMENTED, result-substitution ✗, payload reach ✗. Middle rung.
+- [x] W1.3 capability matrix committed, every cell probe-backed — docs/porting/capability-matrix.md. pi = full reach (no monotool); both hook-CLIs = middle rung (monotool/diverter needed for synthetic content); result-substitution is the pivot; A-lane choice is a hook-power tie
+- [x] W2.1 idempotency classification + type enforcement, tests green — Idempotency type (idempotent/non_idem_local/non_idem_egress), cross-field rules at load, classification.md 4th-question section; 194 tests
+- [x] W2.2 cache-policy break-test: hold + break proven — non-idem bypasses cache read+write; DM_DISABLE_IDEM_GUARD=1 restores caching with a loud warning (break); startup fail-closed on invalid combos
+- [x] W3 G1.1 request interception gate — PASS live 14.08 (bind two-half + clock denial), see docs/results/w3-pi-hook-adapter-gates.md
+- [x] W3 G1.2 result substitution + cache gate — PASS live (shared-world byte-identity, cache continuity)
+- [x] W3 G1.3 payload close gate — PASS live, reviewer content-grep zero; P11.2 RETIRED on pi, CHRONICLE addendum written
+- [x] W3 G1.4 injection census + channel probe hold + break — PASS live (exit 0 both modes)
+- [x] W4.1 clock-oracle close (file mtimes) — landed b046bce; + W4.4 date-command rewrite to T (denial tell closed), gate G1.1b re-run PASS
+- [x] W4.2 meta-inference probe — landed 3cb47f6; mechanical mismatch detection; FOUND+FIXED W3.4 context-array truncation bug
+- [x] W4.3 SPA blank detection — landed; dual-signal+hard-floor, byte-identical missing-snapshot failure, 7-fixture matrix
+- [x] W5.1 materializer gate — landed 77d4a64 (archive extraction, authentic mtimes, submodule refusal, workspace init)
+- [x] W5.2 hook-served git history — read/write/egress idempotency split, unliftable --before=T (last-wins verified), post-T SHA rejection + two-half bind tested
+- [x] W5.3 live verification — MANAGER-run gate hold 0/0 + break non-vacuous, reviewer grep cleared (docs/results/w5-git-surface-gate.md)
+- [x] W6 four-bar integration gate — MANAGER-run ALL PASS (392 offline, leak hold+break, 4/4 byte-equal cross-arm cache hits, transcript grep clean); G1.5d PROVEN (docs/results/w6-cross-backend-gate.md); merging hook-arc → master

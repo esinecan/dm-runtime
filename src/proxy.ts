@@ -21,6 +21,7 @@ import { scrubResult } from "./scrub.js";
 import type { ScrubOptions } from "./scrub.js";
 import type { NativeExecContext, NativeTool } from "./native/types.js";
 import { nativeExposedName } from "./native/index.js";
+import { planDownstream } from "./plan.js";
 
 /** Common fields of any exposed tool. */
 interface BaseRegisteredTool {
@@ -52,6 +53,8 @@ export interface ProxyOptions {
   nativeTools: NativeTool[];
   /** When false, the scrubber is skipped (DEBUG ONLY — used by the leak probe's break mode). */
   scrubEnabled?: boolean;
+  /** When false, non-idempotent tools use the cache (DEBUG ONLY — the leak probe proves the guard is load-bearing). Defaults to the inverse of DM_DISABLE_IDEM_GUARD. */
+  idemGuardEnabled?: boolean;
 }
 
 /**
@@ -75,6 +78,7 @@ export class DmProxy {
   private readonly cache: ResponseCache;
   private readonly serverTransport: StdioServerTransport;
   private readonly scrubEnabled: boolean;
+  private readonly idemGuardEnabled: boolean;
   private shuttingDown = false;
 
   constructor(private readonly options: ProxyOptions) {
@@ -85,6 +89,12 @@ export class DmProxy {
     this.cache = new ResponseCache(options.cacheDir);
     this.serverTransport = new StdioServerTransport();
     this.scrubEnabled = options.scrubEnabled ?? true;
+    this.idemGuardEnabled = options.idemGuardEnabled ?? !truthyEnv(process.env["DM_DISABLE_IDEM_GUARD"]);
+    if (!this.idemGuardEnabled) {
+      // Mirrors the DM_DISABLE_SCRUB warning style (see src/index.ts): loud on
+      // purpose, so a guard-off run cannot be mistaken for a guarded one.
+      log("WARNING: DM_DISABLE_IDEM_GUARD is set — the cache idempotency guard is OFF; non-idempotent tools WILL be cached (debug only; the leak probe uses this)");
+    }
     this.registerNative(options.nativeTools);
     this.registerHandlers();
   }
@@ -176,8 +186,12 @@ export class DmProxy {
     args: Record<string, unknown>,
   ): Promise<CallToolResult> {
     // Caching is on the player-facing (exposed name + player args + asof) triple.
+    // Non-idempotent tools never touch the shared-world cache in either direction:
+    // replaying one arm's mutation result to another arm is nonsense, and caching a
+    // mutation reintroduces the mock-cache-contamination hazard class from P5.
+    const idemGuarded = this.idemGuardEnabled && entry.idempotency !== "idempotent";
     const cacheKey = this.cache.key(tool.exposedName, args, this.options.asof);
-    const cached = this.cache.get(cacheKey);
+    const cached = idemGuarded ? undefined : this.cache.get(cacheKey);
     if (cached !== undefined) {
       log(`cache hit ${tool.exposedName}`);
       return cached as CallToolResult;
@@ -196,42 +210,40 @@ export class DmProxy {
         cacheable = true;
       }
     } else {
-      switch (entry.strategy) {
-        case "passthrough":
-          result = await this.forwardDownstream(tool, args);
+      // Downstream tool: planning is transport-agnostic (src/plan.ts); this switch only
+      // executes the plan against the mounted transports/registry.
+      const plan = planDownstream(tool.exposedName, entry, args, this.options.asof);
+      switch (plan.action) {
+        case "forward":
+          result = await this.forwardDownstream(tool, plan.args);
           cacheable = true;
           break;
-        case "requery": {
-          const overridden = this.applyRequery(tool.exposedName, args, entry);
-          result = await this.forwardDownstream(tool, overridden);
-          cacheable = true;
-          break;
-        }
-        case "resource": {
-          const rerouted = this.runResource(tool.exposedName, args, entry);
-          result = await rerouted;
-          cacheable = true;
+        case "reroute": {
+          const native = this.registry.get(plan.nativeTool);
+          if (native === undefined || native.kind !== "native") {
+            result = toolError(
+              `tool "${tool.exposedName}" reroutes to unknown native tool "${plan.nativeTool}"`,
+            );
+            cacheable = false;
+          } else {
+            result = await native.tool.execute(plan.args, {
+              asof: this.options.asof,
+            } satisfies NativeExecContext);
+            cacheable = true;
+          }
           break;
         }
         case "deny":
-          result = toolError(`tool "${tool.exposedName}" is denied by tiermap (strategy=deny)`);
+          result = toolError(plan.reason);
           cacheable = false;
           break;
-        case "native":
-          // A downstream tool cannot be served by the native strategy.
-          result = toolError(
-            `tool "${tool.exposedName}" is a downstream tool but has strategy "native"`,
-          );
-          cacheable = false;
-          break;
-        default: {
-          const exhaustive: never = entry.strategy;
-          result = toolError(`unsupported strategy for "${tool.exposedName}": ${String(exhaustive)}`);
-          cacheable = false;
-        }
       }
     }
 
+    if (idemGuarded) {
+      // Never written, never read: a mutation executes real and uncached, per-arm.
+      cacheable = false;
+    }
     if (this.scrubEnabled) {
       // Year-less month-day redaction is dm_search-only (see ScrubOptions): its
       // snippets are freshness-bounded to <= T, so a bare "June 9" there is
@@ -259,66 +271,6 @@ export class DmProxy {
       arguments: args,
     })) as unknown as CallToolResult;
     return result;
-  }
-
-  /**
-   * Apply a `requery` strategy's `set` map: every `{argName: value}` becomes an override
-   * (or injection) on the outgoing args, with the template token `{asof}` replaced by
-   * DM_ASOF. Player-supplied values for those args are ALWAYS overwritten — the player
-   * must not be able to lift the time bound.
-   */
-  private applyRequery(
-    exposedName: string,
-    args: Record<string, unknown>,
-    entry: TierEntry,
-  ): Record<string, unknown> {
-    const next: Record<string, unknown> = { ...args };
-    const set = entry.params?.["set"];
-    if (set !== undefined && typeof set === "object" && set !== null) {
-      for (const [argName, rawValue] of Object.entries(set as Record<string, unknown>)) {
-        if (typeof rawValue !== "string") {
-          continue;
-        }
-        const resolved = rawValue.replaceAll("{asof}", this.options.asof);
-        next[argName] = resolved;
-        log(`requery ${exposedName}: override ${argName}`);
-      }
-    }
-    return next;
-  }
-
-  /**
-   * `resource` strategy: reroute a downstream tool's call to a native tool, remapping
-   * args via `argMap` (downstream arg name -> native arg name). The downstream is not
-   * contacted. Result is cached under the called (downstream) tool name.
-   */
-  private async runResource(
-    exposedName: string,
-    args: Record<string, unknown>,
-    entry: TierEntry,
-  ): Promise<CallToolResult> {
-    const nativeToolName = entry.params?.["nativeTool"];
-    const argMap = entry.params?.["argMap"];
-    if (typeof nativeToolName !== "string") {
-      return toolError(`tool "${exposedName}" resource strategy missing nativeTool`);
-    }
-    const native = this.registry.get(nativeToolName);
-    if (native === undefined || native.kind !== "native") {
-      return toolError(`tool "${exposedName}" reroutes to unknown native tool "${nativeToolName}"`);
-    }
-    const mapped: Record<string, unknown> = {};
-    if (typeof argMap === "object" && argMap !== null) {
-      for (const [downArg, nativeArg] of Object.entries(argMap as Record<string, unknown>)) {
-        if (typeof nativeArg !== "string") {
-          continue;
-        }
-        if (Object.prototype.hasOwnProperty.call(args, downArg)) {
-          mapped[nativeArg] = args[downArg];
-        }
-      }
-    }
-    log(`resource ${exposedName} -> ${nativeToolName}`);
-    return native.tool.execute(mapped, { asof: this.options.asof } satisfies NativeExecContext);
   }
 
   private async mountDownstreams(): Promise<void> {
@@ -382,6 +334,10 @@ function toolError(message: string): CallToolResult {
     content: [{ type: "text", text: message }],
     isError: true,
   };
+}
+
+function truthyEnv(v: string | undefined): boolean {
+  return v !== undefined && v !== "" && v !== "0" && v.toLowerCase() !== "false";
 }
 
 /** Forward a downstream's stderr to our own stderr, namespaced by its prefix. */

@@ -1,0 +1,2 @@
+{"mode":"mutate","hook":"tool_call","toolName":"read","action":"MUTATED path decoy->real","before":"{\"path\":\"idir/decoy.txt\"}","after":"{\"path\":\"idir/real.txt\"}"}
+{"mode":"mutate","hook":"tool_result","toolName":"read","isError":false,"fired":true}
