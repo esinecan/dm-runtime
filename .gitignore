@@ -14,3 +14,6 @@ probe/w0-pipeline-check.txt
 probe/adapter-gate/out/
 probe/injection/out/
 probe/*/out/
+probe/*/probe-log.jsonl
+probe/*/sessions/
+probe/*/idir/
