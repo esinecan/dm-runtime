@@ -203,7 +203,7 @@ materializing the same world.
 - [x] W4.1 clock-oracle close (file mtimes) — landed b046bce; + W4.4 date-command rewrite to T (denial tell closed), gate G1.1b re-run PASS
 - [x] W4.2 meta-inference probe — landed 3cb47f6; mechanical mismatch detection; FOUND+FIXED W3.4 context-array truncation bug
 - [x] W4.3 SPA blank detection — landed; dual-signal+hard-floor, byte-identical missing-snapshot failure, 7-fixture matrix
-- [ ] W5.1 materializer gate
-- [ ] W5.2 hook-served git history gate (incl. idempotency split end-to-end)
-- [ ] W5.3 live verification grep clean
+- [x] W5.1 materializer gate — landed 77d4a64 (archive extraction, authentic mtimes, submodule refusal, workspace init)
+- [x] W5.2 hook-served git history — read/write/egress idempotency split, unliftable --before=T (last-wins verified), post-T SHA rejection + two-half bind tested
+- [x] W5.3 live verification — MANAGER-run gate hold 0/0 + break non-vacuous, reviewer grep cleared (docs/results/w5-git-surface-gate.md)
 - [ ] W6 four-bar integration gate; results doc; merge `hook-arc` → master
