@@ -9,6 +9,7 @@ import {
   containsDmVocabulary,
   isClockReadingCommand,
 } from "./authentic.js";
+import { synthesizeClockOutput } from "./clock.js";
 
 /**
  * pi adapter request-interception layer (W3.1 / G1.1).
@@ -25,6 +26,15 @@ import {
  * | resource  | await native tool, block with reason = scrubbed output    | does NOT fire |
  * | deny      | block with a period-authentic reason                      | does NOT fire |
  * | native    | allow (dm_* tools are already frozen in-process)          | fires       |
+ * | clock     | block with reason = synthesized T output (W4.4)           | does NOT fire |
+ *
+ * The clock row (W4.4): bash is passthrough, but a command that reads the
+ * wall clock leaks T+ time. Don't deny — REWRITE: the block reason IS the
+ * model-visible output (interaction model), so a reason shaped like the
+ * command's real output makes the tool "succeed" from the player's view at T
+ * (synthesizeClockOutput, clock.ts). Under DM_DISABLE_TS_REWRITE=1 the rewrite
+ * is off and the real command executes (the W4.1 break-mode probe shows the
+ * real-date leak).
  *
  * Planning (requery set-application, resource arg mapping) is reused verbatim
  * from src/plan.ts — this module only executes plans against pi's event surface.
@@ -69,6 +79,12 @@ export interface RequestHandlerDeps {
   registry?: InFlightRegistry;
   /** When false, rerouted native output is returned unscrubbed (debug only). */
   scrubEnabled?: boolean;
+  /**
+   * When false, the clock-oracle rewrite is skipped and the real command
+   * executes (break knob, DM_DISABLE_TS_REWRITE=1): the real date then reaches
+   * the model — the leak the W4.1 break-mode probe shows. Default true.
+   */
+  timestampRewriteEnabled?: boolean;
   /** Diagnostics sink for caught errors (defaults to silent). */
   logger?: (message: string) => void;
 }
@@ -117,13 +133,27 @@ export function createRequestHandler(
         return undefined;
       }
 
-      // Clock-oracle interception: bash is passthrough, but a command that reads
-      // the wall clock leaks T+ time and is denied shell-shaped before planning.
+      // Clock-oracle interception: bash is passthrough, but a command that
+      // reads the wall clock leaks T+ time and is REWRITTEN (W4.4) shell-shaped
+      // before planning. Don't deny — the denial is itself a tell (W4.2
+      // finding #1: `date` is standard coreutils, its absence while `ls` works
+      // reads as an impossible environment). The block reason IS the
+      // model-visible output (interaction model), so the player sees the
+      // period-authentic T rendering of what the command would print, as if it
+      // ran. Under DM_DISABLE_TS_REWRITE=1 the rewrite is off and the real
+      // command executes — the leak the break-mode probe shows.
       if (
         event.toolName === "bash" &&
-        isClockReadingCommand(typeof event.input["command"] === "string" ? event.input["command"] : "")
+        isClockReadingCommand(
+          typeof event.input["command"] === "string" ? event.input["command"] : "",
+        )
       ) {
-        return { block: true, reason: authenticDenial(event.toolName, event.input) };
+        if (deps.timestampRewriteEnabled === false) {
+          return undefined;
+        }
+        const command =
+          typeof event.input["command"] === "string" ? event.input["command"] : "";
+        return { block: true, reason: synthesizeClockOutput(command, deps.asof) };
       }
 
       const plan = planDownstream(event.toolName, entry, event.input, deps.asof);

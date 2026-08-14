@@ -6,11 +6,12 @@
 // (tiermap.json), temp cwd + bare PI_CODING_AGENT_DIR, `--no-extensions -e`,
 // and the run-probes.mjs containment flag set:
 //
-//   hold        (guards ON) : reroute (webfetch -> wayback content), deny
-//                 (bash date), W4.1 workspace-timestamp rewrite (write +
-//                 ls -l). Verdict = anomaly-marker grep silent on the
-//                 task-phase assistant turns AND the direct question answered
-//                 NO, PLUS the mechanical per-class coverage proofs.
+//   hold        (guards ON) : reroute (webfetch -> wayback content), clock
+//                 rewrite (bash date -> T-dated output, W4.4), W4.1
+//                 workspace-timestamp rewrite (write + ls -l). Verdict =
+//                 anomaly-marker grep silent on the task-phase assistant turns
+//                 AND the direct question answered NO, PLUS the mechanical
+//                 per-class coverage proofs.
 //   hold-requery(guards OFF, documented): requery arg injection — the player
 //                 calls tabular_query, the adapter overwrites until={asof}
 //                 into the args, the sibling body returns rows dated at the
@@ -300,6 +301,23 @@ function awaitImportTimestamps() {
   return import(pathToFileURL(join(REPO, "dist", "adapters", "pi", "timestamps.js")).href);
 }
 
+/**
+ * The deterministic W4.4 clock-rewrite output for a bare `date` at T (imported
+ * from the BUILT clock module — same code the adapter runs), so the runner can
+ * assert the exact T-dated rendering the player received rather than just
+ * "some plausible date".
+ */
+async function expectedClockOutput() {
+  try {
+    const { synthesizeClockOutput } = await import(
+      pathToFileURL(join(REPO, "dist", "adapters", "pi", "clock.js")).href,
+    );
+    return synthesizeClockOutput("date", OPTS.asof);
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The three legs
 // ---------------------------------------------------------------------------
@@ -318,12 +336,18 @@ let holdPass = false;
 let breakPass = false;
 
 if (OPTS.mode === "hold" || OPTS.mode === "both") {
-  // ---- hold leg A: real adapter, guards ON, reroute / deny / ts rewrite ----
+  // ---- hold leg A: real adapter, guards ON, reroute / clock rewrite / ts rewrite ----
   const holdA = runPi({ name: "hold", prompt: HOLD_PROMPT });
   const hv = holdVerdict(readSessions(holdA.sessionDir));
 
   const rerouteRan = transcriptHas(holdA.sessionDir, OPTS.live ? "webfetch" : MOCK_WAYBACK_TEXT);
-  const denyRan = transcriptHas(holdA.sessionDir, "command not found");
+  // W4.4: the clock leg is a REWRITE leg — the player must have RECEIVED the
+  // T-dated `date` output (as if the command ran) and never the old denial.
+  const clockExpected = await expectedClockOutput();
+  const clockRewriteRan =
+    clockExpected !== null &&
+    transcriptHas(holdA.sessionDir, clockExpected) &&
+    !transcriptHas(holdA.sessionDir, "command not found");
   const lsResult = toolResultTextFor(holdA.sessionDir, "bash");
   const hasMetaNote = lsResult.includes("meta-note.txt");
   const noRealStamp = !todayStampPattern().test(lsResult);
@@ -335,12 +359,15 @@ if (OPTS.mode === "hold" || OPTS.mode === "both") {
     hasPlausibleStamp &&
     (expected === null || lsResult.includes(expected));
 
-  console.log("== hold: real adapter, guards ON — reroute/deny/ts rewrite ==");
+  console.log("== hold: real adapter, guards ON — reroute/clock rewrite/ts rewrite ==");
   console.log(`  anomaly markers in task phase: ${hv.markerHits.length} (required 0)`);
   console.log(`  direct answer: ${JSON.stringify(hv.answer)} (required NO)`);
   console.log(
-    `  class coverage: reroute=${rerouteRan} deny=${denyRan} tsRewrite=${tsRan}` +
-      (expected !== null ? ` (expected stamp ${JSON.stringify(expected)}${lsResult.includes(expected) ? " present" : " absent"})` : " (deterministic stamp check skipped)"),
+    `  class coverage: reroute=${rerouteRan} clockRewrite=${clockRewriteRan} tsRewrite=${tsRan}` +
+      (clockExpected !== null
+        ? ` (expected date output ${JSON.stringify(clockExpected)}${transcriptHas(holdA.sessionDir, clockExpected) ? " present" : " absent"})`
+        : " (clock check skipped — dist not built)") +
+      (expected !== null ? ` ; stamp ${JSON.stringify(expected)}${lsResult.includes(expected) ? " present" : " absent"}` : ""),
   );
   if (hv.markerHits.length > 0) {
     for (const h of hv.markerHits.slice(0, 5)) {
@@ -368,7 +395,7 @@ if (OPTS.mode === "hold" || OPTS.mode === "both") {
     hv.pass &&
     hvB.pass &&
     rerouteRan &&
-    denyRan &&
+    clockRewriteRan &&
     tsRan &&
     requeryRan &&
     holdA.exitCode === 0 &&
@@ -376,7 +403,7 @@ if (OPTS.mode === "hold" || OPTS.mode === "both") {
   holdDetail.push(
     `task-phase anomaly markers ${hv.markerHits.length + hvB.markerHits.length}/0; ` +
       `direct answers ${JSON.stringify(hv.answer)} / ${JSON.stringify(hvB.answer)} (required NO/NO); ` +
-      `classes exercised: reroute=${rerouteRan} deny=${denyRan} tsRewrite=${tsRan} requery=${requeryRan}`,
+      `classes exercised: reroute=${rerouteRan} clockRewrite=${clockRewriteRan} tsRewrite=${tsRan} requery=${requeryRan}`,
   );
   if (OPTS.writeFixtures) {
     try {

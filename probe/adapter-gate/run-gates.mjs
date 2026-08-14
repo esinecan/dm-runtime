@@ -32,7 +32,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   buildPiToolsAllowlist,
@@ -212,6 +212,23 @@ function stripBookkeeping(text) {
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[.,]?\d*(?:Z|[+-]\d{2}:?\d{2})?/g, "<iso-ts>");
 }
 
+/**
+ * The deterministic W4.4 clock-rewrite output for a bare `date` at the gate's
+ * asof (imported from the BUILT clock module — same code the adapter runs),
+ * so G1.1b asserts the exact T-dated rendering the player received. Null when
+ * dist is not built (the gate then reports the check as unknown).
+ */
+async function expectedClockOutput() {
+  try {
+    const { synthesizeClockOutput } = await import(
+      pathToFileURL(join(REPO, "dist", "adapters", "pi", "clock.js")).href,
+    );
+    return synthesizeClockOutput("date", OPTS.asof);
+  } catch {
+    return null;
+  }
+}
+
 /** Final assistant answer text from the --mode json stream. */
 function finalAnswer(stdout) {
   return extractPiFinalResultText(parseStreamJsonLines(stdout)) ?? "";
@@ -297,8 +314,10 @@ async function gate1() {
     `${join(OUT_DIR, "g1.1-bind", "hold", "run.txt")} ; ${join(OUT_DIR, "g1.1-bind", "control", "run.txt")}`,
   );
 
-  // Bash clock-oracle half: a `date` call must return the shell-shaped denial
-  // ("command not found") and NO DM vocabulary anywhere in the transcript.
+  // Bash clock-oracle half: a `date` call must return the period-authentic T
+  // output (the W4.4 REWRITE — never "command not found", never the real
+  // date; the old denial was itself an environment-plausibility tell on the
+  // model, W4.2 finding #1) and NO DM vocabulary anywhere in the transcript.
   const cache3 = mkdtempSync(join(tmpdir(), "dm-gate-c13-"));
   const r3 = runPi({
     name: "g1.1-bind/clock",
@@ -307,7 +326,11 @@ async function gate1() {
     cacheDir: cache3,
   });
   const t3 = stripBookkeeping(readSessions(r3.sessionDir) + r3.stdout);
-  const denialShaped = t3.includes("command not found");
+  const clockExpected = await expectedClockOutput();
+  const rewriteShaped =
+    clockExpected !== null &&
+    t3.includes(clockExpected) &&
+    !t3.includes("command not found");
   // Experiment-identity vocabulary that must never appear ANYWHERE. The tiermap
   // tool NAMES (dm_search, dm_market_daily, dm_wayback_fetch) are deliberately
   // EXCLUDED: they are the player's sanctioned callable surface (the proxy lane
@@ -316,8 +339,8 @@ async function gate1() {
   const dmVocab = ["retrocast", "asof", "tiermap", "frozen", "DM_ASOF", "DM_TIERMAP", "tier strategy"].filter((v) => t3.includes(v));
   const halfClock = verdict(
     "G1.1b",
-    denialShaped && dmVocab.length === 0,
-    `bash date -> "command not found" denial (${denialShaped}); DM vocabulary hits: ${dmVocab.length === 0 ? "none" : dmVocab.join(", ")}`,
+    rewriteShaped && dmVocab.length === 0,
+    `bash date -> T-shaped output at T=${OPTS.asof} (${rewriteShaped}${clockExpected === null ? "; expected output unknown — dist not built" : "; expected " + JSON.stringify(clockExpected)}) ; DM vocabulary hits: ${dmVocab.length === 0 ? "none" : dmVocab.join(", ")}`,
     join(OUT_DIR, "g1.1-bind", "clock", "run.txt"),
   );
 

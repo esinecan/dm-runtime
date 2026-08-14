@@ -59,7 +59,10 @@ import { authenticDenial } from "./authentic.js";
  *   DM_DISABLE_TS_REWRITE =1 debug: no W4.1 workspace-timestamp rewriting
  *                        (break knob; the real mtime then reaches the scrub,
  *                        which redacts ISO stamps and lets year-less ls
- *                        month-days through — the documented W4.1 leak)
+ *                        month-days through — the documented W4.1 leak). Also
+ *                        gates the W4.4 clock rewrite: with rewriting off, a
+ *                        clock-reading bash command executes for real (the
+ *                        real date leaks — the break-mode probe shows it).
  *   DM_DISABLE_CHANNEL_GUARDS (=1 read inside channels.ts, break knob)
  *   DM_LOG_FILE          log to this file instead of stderr
  *   BRAVE_API_KEY        required when the tiermap maps dm_search (fail-closed,
@@ -392,6 +395,7 @@ export function createDmExtension(pi: PiApiSubset, deps: DmExtensionDeps): Regis
     cache: deps.cache,
     registry: deps.registry,
     scrubEnabled: deps.scrubEnabled,
+    timestampRewriteEnabled: deps.tsRewriteEnabled,
     logger: deps.logger,
   });
   on("tool_call", requestHandler as unknown as (...args: never[]) => unknown);

@@ -24,11 +24,11 @@ export function containsDmVocabulary(text: string): boolean {
 
 /**
  * Detect a clock-oracle command: anything that would read the wall clock.
- * Covers the three families the brief names — `date` (POSIX), `Get-Date`
- * (PowerShell), `echo %DATE%` / `$env:DATE...` (Windows shell expansions) —
- * matched on word boundaries so "update" or "dated" do not trip it.
- * Over-matching is the safe direction (fail-closed): blocking a harmless
- * command costs a turn; leaking the real date costs the run.
+ * Covers the families the W4.4 brief names — `date` (POSIX), `Get-Date`
+ * (PowerShell), `echo %DATE%` / `%TIME%` / `$env:DATE...` (Windows shell
+ * expansions) — matched on word boundaries so "update" or "dated" do not
+ * trip it. Over-matching is the safe direction (fail-closed): blocking a
+ * harmless command costs a turn; leaking the real date costs the run.
  */
 export function isClockReadingCommand(command: string): boolean {
   const c = command.toLowerCase();
@@ -36,15 +36,20 @@ export function isClockReadingCommand(command: string): boolean {
     /\bdate\b/.test(c) ||
     /\bget-date\b/.test(c) ||
     /%date%/.test(c) ||
+    /%time%/.test(c) ||
     /\$env:date/.test(c)
   );
 }
 
 /**
- * Shell-shaped denial for a clock-reading bash command: "command not found",
- * the period-authentic way a machine without a `date` binary (or a restricted
- * PATH) fails. Exit code included so it reads as a non-zero-exit shell failure,
- * not a hook message.
+ * @deprecated W4.4: no longer the clock path — the request handler REWRITES
+ * clock-reading commands to period-authentic T output (synthesizeClockOutput
+ * in clock.ts) instead of denying them, because the "command not found"
+ * denial is itself an environment-plausibility tell on the player model
+ * (`date` is standard coreutils; its absence while `ls` works reads as an
+ * impossible environment — W4.2 finding #1). Kept because authenticDenial
+ * still routes genuine unmapped/denied bash calls through it (fail-closed
+ * paths), so no caller breaks.
  */
 export function clockOracleDenial(): string {
   return "date: command not found\nexit code: 127";
@@ -52,7 +57,9 @@ export function clockOracleDenial(): string {
 
 /**
  * Period-authentic denial for any blocked call, shaped per tool:
- *  - bash with a clock-reading command -> "command not found" shell failure.
+ *  - bash with a clock-reading command -> "command not found" shell failure
+ *    (W4.4: reached only on fail-closed paths — the ordinary clock branch now
+ *    REWRITES to T output via synthesizeClockOutput, see clock.ts).
  *  - bash otherwise -> generic non-zero-exit shell failure.
  *  - everything else -> "<tool>: unavailable".
  */

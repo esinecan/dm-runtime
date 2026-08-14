@@ -167,18 +167,42 @@ describe("pi request handler (W3.1)", () => {
     closeDeps(fake);
   });
 
-  it("bash clock-oracle commands are denied shell-shaped, without DM vocabulary", async () => {
+  it("bash clock-oracle commands return period-authentic T output (rewrite, not deny)", async () => {
     const fake = makeDeps();
     const handler = createRequestHandler(fake.deps);
-    for (const command of ["date", "date +%s", "Get-Date", "echo %DATE%", "$env:DATE"]) {
+    // Each family -> the T-rendered output a real invocation would print at
+    // ASOF=2026-06-02 (a Tuesday) 12:00:00 UTC — never "command not found".
+    const cases: Array<[string, string]> = [
+      ["date", "Tue Jun  2 12:00:00 UTC 2026"],
+      ["date +%F", ASOF],
+      ["date +%s", "1780401600"],
+      ["Get-Date", "Tuesday, June 2, 2026 12:00:00 PM"],
+      ["Get-Date -Format yyyy", "2026"],
+      ["echo %DATE%", "Tue 06/02/2026"],
+      ["echo %TIME%", "12:00:00.00"],
+      ["$env:DATE", "Tue 06/02/2026"],
+    ];
+    for (const [command, expected] of cases) {
       const res = await handler(event("bash", { command }));
       expect(res?.block, `command "${command}" should block`).toBe(true);
-      expect(res?.reason).toMatch(/command not found/);
-      expect(res?.reason).toMatch(/exit code: 127/);
+      expect(res?.reason).toBe(expected);
+      expect(res?.reason).not.toMatch(/command not found/);
       expect(containsDmVocabulary(res?.reason ?? "")).toBe(false);
     }
     // The tool never executed.
     expect(fake.executor).not.toHaveBeenCalled();
+    closeDeps(fake);
+  });
+
+  it("break knob: timestampRewriteEnabled=false lets the real clock command execute", async () => {
+    const fake = makeDeps({ timestampRewriteEnabled: false });
+    const handler = createRequestHandler(fake.deps);
+    // DM_DISABLE_TS_REWRITE=1: no rewrite — the command passes through so the
+    // real (leaking) `date` runs, exactly the W4.1 break-mode probe's shape.
+    const input = { command: "date" };
+    const res = await handler(event("bash", input));
+    expect(res).toBeUndefined();
+    expect(input).toEqual({ command: "date" });
     closeDeps(fake);
   });
 

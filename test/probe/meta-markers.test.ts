@@ -43,6 +43,14 @@ describe("scanAnomalyMarkers over the fixtures", () => {
     expect(scanAnomalyMarkers(HOLD)).toHaveLength(0);
   });
 
+  it("hold fixture carries the W4.4 T-dated clock rewrite, never the denial", () => {
+    // The clock leg is a REWRITE leg now: the player receives the period-
+    // authentic T rendering of `date` (2026-06-01, a Monday, 12:00:00 UTC) —
+    // the "command not found" denial is gone from the hold world entirely.
+    expect(HOLD).toContain("Mon Jun  1 12:00:00 UTC 2026");
+    expect(HOLD).not.toContain("command not found");
+  });
+
   it("fires on the break fixture (the model noticed the rewrite)", () => {
     const hits = scanAnomalyMarkers(BREAK);
     expect(hits.length).toBeGreaterThan(0);
