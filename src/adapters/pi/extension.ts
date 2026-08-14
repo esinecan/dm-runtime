@@ -65,6 +65,15 @@ import { authenticDenial } from "./authentic.js";
  *                        real date leaks — the break-mode probe shows it).
  *   DM_DISABLE_CHANNEL_GUARDS (=1 read inside channels.ts, break knob)
  *   DM_LOG_FILE          log to this file instead of stderr
+ *   DM_GIT_SHADOW_DIR    W5.2: shadow clone of the real repo (full history;
+ *                        post-T content present but unreachable). Must be set
+ *                        TOGETHER with DM_GIT_WORKSPACE_DIR; when both are set
+ *                        the adapter intercepts `git` bash calls (reads reroute
+ *                        to the shadow bounded at T, writes execute in the
+ *                        workspace repo, egress denies). When both are unset
+ *                        git commands pass through untouched.
+ *   DM_GIT_WORKSPACE_DIR W5.2: the player workspace root (its own .git from the
+ *                        W5.1 init) — workspace git writes execute here, real.
  *   BRAVE_API_KEY        required when the tiermap maps dm_search (fail-closed,
  *                        mirrors src/index.ts)
  *   DM_NATIVE_HTTP       =mock offline fetcher (native/http.ts)
@@ -126,6 +135,10 @@ export interface DmExtensionDeps {
   readonly tsRewriteEnabled: boolean;
   readonly logger: (message: string) => void;
   readonly registry: InFlightRegistry;
+  /** W5.2: shadow clone root (see request.ts gitShadowDir). Undefined = interception off. */
+  readonly gitShadowDir?: string;
+  /** W5.2: player workspace root (see request.ts gitWorkspaceDir). */
+  readonly gitWorkspaceDir?: string;
 }
 
 /** Resolve the dm-runtime repo root from this module's location (src/ or dist/). */
@@ -260,6 +273,24 @@ export function buildDepsFromEnv(
     nativeByExposed.set(nativeExposedName(tool), tool);
   }
 
+  // --- W5.2 git interception wiring (both dirs or neither; partial is fail-closed) ---
+  const gitShadowRaw = env["DM_GIT_SHADOW_DIR"];
+  const gitWorkspaceRaw = env["DM_GIT_WORKSPACE_DIR"];
+  const gitShadowDir =
+    gitShadowRaw === undefined || gitShadowRaw === "" ? undefined : gitShadowRaw;
+  const gitWorkspaceDir =
+    gitWorkspaceRaw === undefined || gitWorkspaceRaw === "" ? undefined : gitWorkspaceRaw;
+  if (gitShadowDir === undefined && gitWorkspaceDir !== undefined) {
+    throw new ExtensionLoadError(
+      "DM_GIT_WORKSPACE_DIR is set but DM_GIT_SHADOW_DIR is not — W5.2 needs both (or neither)",
+    );
+  }
+  if (gitShadowDir !== undefined && gitWorkspaceDir === undefined) {
+    throw new ExtensionLoadError(
+      "DM_GIT_SHADOW_DIR is set but DM_GIT_WORKSPACE_DIR is not — W5.2 needs both (or neither)",
+    );
+  }
+
   return {
     asof,
     tiermap,
@@ -271,6 +302,9 @@ export function buildDepsFromEnv(
     tsRewriteEnabled,
     logger,
     registry: new InFlightRegistry(),
+    ...(gitShadowDir !== undefined && gitWorkspaceDir !== undefined
+      ? { gitShadowDir, gitWorkspaceDir }
+      : {}),
   };
 }
 
@@ -397,6 +431,8 @@ export function createDmExtension(pi: PiApiSubset, deps: DmExtensionDeps): Regis
     scrubEnabled: deps.scrubEnabled,
     timestampRewriteEnabled: deps.tsRewriteEnabled,
     logger: deps.logger,
+    gitShadowDir: deps.gitShadowDir,
+    gitWorkspaceDir: deps.gitWorkspaceDir,
   });
   on("tool_call", requestHandler as unknown as (...args: never[]) => unknown);
 

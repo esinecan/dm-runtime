@@ -10,6 +10,7 @@ import {
   isClockReadingCommand,
 } from "./authentic.js";
 import { synthesizeClockOutput } from "./clock.js";
+import { interceptGitBash } from "./git.js";
 
 /**
  * pi adapter request-interception layer (W3.1 / G1.1).
@@ -35,6 +36,14 @@ import { synthesizeClockOutput } from "./clock.js";
  * (synthesizeClockOutput, clock.ts). Under DM_DISABLE_TS_REWRITE=1 the rewrite
  * is off and the real command executes (the W4.1 break-mode probe shows the
  * real-date leak).
+ *
+ * W5.2 git row: bash calls whose command is a pure `git` invocation are
+ * intercepted BEFORE the clock check (src/adapters/pi/git.ts) — history reads
+ * reroute to a hidden shadow clone bounded at T (idempotent + cached), workspace
+ * writes execute for real in the workspace's own .git with dates forced to T
+ * (non_idem_local, never cached), egress git denies network-shaped
+ * (non_idem_egress). Unclassified git subcommands pass through and run against
+ * the workspace repo, which by construction holds no post-T objects.
  *
  * Planning (requery set-application, resource arg mapping) is reused verbatim
  * from src/plan.ts — this module only executes plans against pi's event surface.
@@ -87,6 +96,14 @@ export interface RequestHandlerDeps {
   timestampRewriteEnabled?: boolean;
   /** Diagnostics sink for caught errors (defaults to silent). */
   logger?: (message: string) => void;
+  /**
+   * W5.2: shadow clone of the real repo (full history, post-T content present
+   * but unreachable) — history reads reroute here, bounded at T. Absent =
+   * git interception off (git commands pass through to the workspace bash).
+   */
+  gitShadowDir?: string;
+  /** W5.2: the player workspace root (own .git from the W5.1 init) — writes execute here, real. */
+  gitWorkspaceDir?: string;
 }
 
 /**
@@ -131,6 +148,33 @@ export function createRequestHandler(
       // (period data only), classified `native`. Let them run.
       if (entry.strategy === "native") {
         return undefined;
+      }
+
+      // Git-history interception (W5.2): a bash call whose command is a pure
+      // `git` invocation is routed BEFORE the clock check (git reads may
+      // legitimately contain `date` tokens, e.g. `git log --date=short`) and
+      // before planning — reads reroute to the shadow clone bounded at T
+      // (cached), writes execute for real in the workspace repo (never cached),
+      // egress denies network-shaped. Unclassified git subcommands fall
+      // through to the passthrough path: they run against the workspace's own
+      // .git, which by construction holds no post-T objects.
+      if (
+        event.toolName === "bash" &&
+        deps.gitShadowDir !== undefined &&
+        deps.gitWorkspaceDir !== undefined &&
+        typeof event.input["command"] === "string"
+      ) {
+        const gitResult = interceptGitBash(event.input["command"], {
+          asof: deps.asof,
+          shadowDir: deps.gitShadowDir,
+          workspaceDir: deps.gitWorkspaceDir,
+          cache: deps.cache,
+          scrubEnabled: deps.scrubEnabled,
+          logger: deps.logger,
+        });
+        if (gitResult !== undefined) {
+          return gitResult;
+        }
       }
 
       // Clock-oracle interception: bash is passthrough, but a command that

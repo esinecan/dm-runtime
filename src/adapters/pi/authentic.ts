@@ -56,6 +56,37 @@ export function clockOracleDenial(): string {
 }
 
 /**
+ * W5.2 — network-shaped denial for egress git subcommands (fetch/pull/push/
+ * remote/clone/submodule/ls-remote). The player's workspace repo has no
+ * remotes by construction (remote configuration is itself egress-denied), so
+ * every egress attempt must read as a transport failure in the player's world
+ * — never as a policy layer. The host is lifted from the command's own URL
+ * when present (echoing the player's own string is not a leak), else a
+ * plausible default. Shape mirrors real git's https transport failure.
+ */
+const GIT_HOST_RE =
+  /(?:https?:\/\/|git@|ssh:\/\/)([^\/\s:@]+)|(?:^|\s)([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}):/;
+
+/** Host from a git command's own URL tokens, or undefined. */
+export function extractGitHost(command: string): string | undefined {
+  const m = GIT_HOST_RE.exec(command);
+  const raw = m?.[1] ?? m?.[2];
+  if (raw === undefined) {
+    return undefined;
+  }
+  return raw.replace(/[\/:]+$/, "");
+}
+
+/** Network-shaped egress denial — never a policy message, never DM vocabulary. */
+export function gitEgressDenial(command: string): string {
+  const host = extractGitHost(command) ?? "github.com";
+  return (
+    `fatal: unable to access 'https://${host}/': Could not resolve host: ${host}` +
+    "\nexit code: 128"
+  );
+}
+
+/**
  * Period-authentic denial for any blocked call, shaped per tool:
  *  - bash with a clock-reading command -> "command not found" shell failure
  *    (W4.4: reached only on fail-closed paths — the ordinary clock branch now
