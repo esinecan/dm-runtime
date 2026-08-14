@@ -337,3 +337,39 @@ real-date/real-env hits. P11.2 as planned (mitm egress rewrite for pi) is theref
 retired; the egress design remains on file for archetypes without payload reach.
 Native-tool interception (P10's shell gap, on pi) closed in the same wave at the
 `tool_call` layer.
+
+---
+
+## The hook arc (W0–W6, 14.08.2026): first backend of the generalization
+
+The generalization plan (G0–G9) posits the DM contract is satisfiable by more than one
+interception mechanism. The hook arc built and proved the first: **the pi hook adapter**,
+a subagent-driven build (glm-5.2, then deepseek-v4-flash after a mid-arc zai quota reset),
+manager as architect/reviewer, every wave closed by a live gate the manager re-ran.
+
+- **W1–W2**: probes measured pi's event reach and Claude Code's (the capability matrix);
+  the idempotency axis (idempotent / non-idem-local / non-idem-egress) became the fourth
+  classification question, with cache participation derived from it.
+- **W3**: the adapter itself — `tool_call` request interception, `tool_result` scrub+cache
+  tail, `before_provider_request` ambient close (**P11.2 retired on pi** — no mitm, no
+  cert), and the injection-channel census + guards. All four G1 gates passed. dm_* natives
+  are player-callable via `registerTool()`.
+- **W4**: hardening the tells. File mtimes and the `date` command are **rewritten** to T
+  (not denied — denial was itself detectable); the meta-inference probe confirmed
+  clock/timestamp/reroute rewrites are semantically invisible, and left the requery
+  arg-echo as a documented residual (prefer native/reroute over requery). SPA blank-shell
+  fetches now fail period-authentically instead of silently starving the player. This wave
+  also caught a latent multi-turn context-array bug in W3.4 that single-call gates missed.
+- **W5**: the git surface, on hooks. The materializer freezes a workspace at T; the
+  adapter intercepts the player's `git` calls and routes them by idempotency — reads to a
+  shadow clone under an unliftable `--before=T`, workspace writes real and T-dated,
+  egress denied. The old P9 `dm_git_*` MCP trio and PATH shims dissolved into the adapter.
+  Live-verified by materializing dm-runtime itself at a mid-history T.
+- **W6**: the headline. Two distinct interception mechanisms — the MCP proxy and the hook
+  adapter — served **one identical frozen world** from a shared cache, proven by 4/4
+  byte-equal cache-key collisions. World equivalence across backends is the G9 claim, and
+  it is only measurable because the cache key carries no backend identifier.
+
+392 offline tests; the arc merged to master at `hook-arc-complete`. What it did NOT do:
+touch the A-lane port (G2, owner decision 1 pending), the egress floor (G3, no confirmed
+customer), or the certification suite (G7). Those are the next arcs.
