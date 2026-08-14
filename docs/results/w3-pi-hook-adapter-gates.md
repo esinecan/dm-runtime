@@ -38,3 +38,14 @@ second worker (deepseek-v4-flash) fixed the two env-loader test failures, verifi
 inherited modules, ran the gates, and was reaped at its 45-min timeout seconds before
 writing its report — the manager re-ran the full gate suite and performed the review
 directly from the tree.
+
+## Post-gate correction (W4.2, 14.08.2026)
+
+The W4.2 meta-inference probe surfaced a latent correctness bug in W3.4's `onContext`
+guard: it returned only the filtered *tail*, but pi's `emitContext` REPLACES the whole
+message array, so the second LLM call in any multi-step session dropped all history and
+zai rejected it (400, "messages parameter is illegal"). **The four G1 gates above are
+unaffected** — each used a single-call session, where prefix and tail coincide, so their
+verdicts stand. But a multi-turn ambient re-test should be run once W4 lands. Fixed in
+commit 3cb47f6 (return prefix+tail, regression test added). Lesson folded into the plan:
+gate sessions should include at least one multi-turn leg.
