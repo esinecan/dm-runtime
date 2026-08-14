@@ -81,23 +81,125 @@ function asofDayNumber(asof: string): number {
   return y * 10_000 + m * 100 + d;
 }
 
+/** One date-detection rule: a global regex whose capture groups feed `parse`. */
+export interface DateDetection {
+  re: RegExp;
+  /** `cutoff` is the T day number (YYYYMMDD); year-less rules read its year. */
+  parse: (groups: string[], cutoff: number) => number | null;
+}
+
+/**
+ * The ordered calendar-date detections shared by scrubText (redaction) and
+ * rewritePostAsofDates (ambient-date rewriting, W3.3/G1.3). ORDER MATTERS: the
+ * RFC-1123 HTTP-date rule must run before the bare month-name rules so the whole
+ * HTTP-date is consumed atomically, and the year-less rules (YEARLESS_DETECTIONS)
+ * always run AFTER every year-bearing rule has consumed (or kept) its matches —
+ * re-interpreting a fully-dated past event in T's year would over-fire.
+ */
+export const DATE_DETECTIONS: readonly DateDetection[] = [
+  // ISO YYYY-MM-DD with optional ISO-8601 time swallowed whole (`T` immediately
+  // follows the day digit, so a bare `\b` after the day never matches there —
+  // both are word characters, no boundary between them — and would silently leave
+  // a full "2026-08-01T00:00:00" datetime unredacted otherwise; found live via
+  // dm_search's `page_age` field, which the Brave API returns in exactly this shape).
+  {
+    re: /\b(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/g,
+    parse: (g) => dayNumber(Number(g[0]), Number(g[1]), Number(g[2])),
+  },
+  // DD.MM.YYYY (European / German)
+  {
+    re: /\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g,
+    parse: (g) => dayNumber(Number(g[2]), Number(g[1]), Number(g[0])),
+  },
+  // Slashed DD/MM/YYYY — locale ambiguous. Returns the MAXIMUM valid reading so
+  // the `> cutoff` test holds exactly when ANY plausible reading is post-T.
+  {
+    re: /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g,
+    parse: (g) => {
+      const d1 = dayNumber(Number(g[2]), Number(g[1]), Number(g[0])); // DD/MM/YYYY
+      const d2 = dayNumber(Number(g[2]), Number(g[0]), Number(g[1])); // MM/DD/YYYY
+      const readings = [d1, d2].filter((x): x is number => x !== null);
+      return readings.length > 0 ? Math.max(...readings) : null;
+    },
+  },
+  // YYYY/MM/DD
+  {
+    re: /\b(\d{4})\/(\d{1,2})\/(\d{1,2})\b/g,
+    parse: (g) => dayNumber(Number(g[0]), Number(g[1]), Number(g[2])),
+  },
+  // RFC 1123 / HTTP-date: "Wed, 02 Jun 2026 12:00:00 GMT"
+  {
+    re: /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})\s+\d{1,2}:\d{2}:\d{2}\s+GMT\b/g,
+    parse: (g) => {
+      const month = MONTHS[String(g[1] ?? "").toLowerCase()];
+      return month === undefined ? null : dayNumber(Number(g[2]), month, Number(g[0]));
+    },
+  },
+  // "June 5, 2026", "Jun 5 2026"
+  {
+    re: /\b([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})\b/g,
+    parse: (g) => {
+      const month = MONTHS[String(g[0] ?? "").toLowerCase()];
+      return month === undefined ? null : dayNumber(Number(g[2]), month, Number(g[1]));
+    },
+  },
+  // "5 June 2026", "5 Jun 2026"
+  {
+    re: /\b(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})\b/g,
+    parse: (g) => {
+      const month = MONTHS[String(g[1] ?? "").toLowerCase()];
+      return month === undefined ? null : dayNumber(Number(g[2]), month, Number(g[0]));
+    },
+  },
+];
+
+/** Year-less month-day rules (see ScrubOptions.redactYearlessMonthDay). */
+export const YEARLESS_DETECTIONS: readonly DateDetection[] = [
+  // "June 9", "Jun 9", "June 9th" — but never a day directly followed by a
+  // 4-digit year: the year-bearing rules above own those.
+  {
+    re: /\b([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?(?!\s*,?\s*\d{4})\b/g,
+    parse: (g, cutoff) => {
+      const month = MONTHS[String(g[0] ?? "").toLowerCase()];
+      return month === undefined ? null : dayNumber(yearOf(cutoff), month, Number(g[1]));
+    },
+  },
+  // "9 June", "9th June"
+  {
+    re: /\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})(?!\s*,?\s*\d{4})\b/g,
+    parse: (g, cutoff) => {
+      const month = MONTHS[String(g[1] ?? "").toLowerCase()];
+      return month === undefined ? null : dayNumber(yearOf(cutoff), month, Number(g[0]));
+    },
+  },
+];
+
 /** Redact every match of `re` for which `parse(groups)` yields a day number strictly after `cutoff`. */
 function redact(
   text: string,
   re: RegExp,
-  parse: (groups: string[]) => number | null,
+  parse: (groups: string[], cutoff: number) => number | null,
   cutoff: number,
 ): string {
   return text.replace(re, (match, ...rest) => {
     // The trailing two callback args are `offset` and `string`; everything before is
     // a capture group.
     const groups = rest.slice(0, rest.length - 2).map(String);
-    const parsed = parse(groups);
+    const parsed = parse(groups, cutoff);
     if (parsed === null) {
       return match;
     }
     return parsed > cutoff ? REDACTION : match;
   });
+}
+
+/** Apply an ordered rule list, redacting matches parsed strictly after `cutoff`. */
+function redactAll(text: string, rules: readonly DateDetection[], cutoff: number): string {
+  let out = text;
+  for (const rule of rules) {
+    out = redact(out, rule.re, rule.parse, cutoff);
+  }
+  return out;
 }
 
 /** Strip `web.archive.org/web/<ts>[flag]/<original>` to `<original>`. */
@@ -120,104 +222,46 @@ export function scrubText(text: string, asof: string, options: ScrubOptions = {}
   const cutoff = asofDayNumber(asof);
   let out = stripWaybackWrappers(text);
 
-  // (a) ISO YYYY-MM-DD, with an optional ISO-8601 time component swallowed whole
-  // (`T` immediately follows the day digit, so a bare `\b` after the day never
-  // matches there — both are word characters, no boundary between them — and would
-  // silently leave a full "2026-08-01T00:00:00" datetime unredacted otherwise; found
-  // live via dm_search's `page_age` field, which the Brave API returns in exactly
-  // this shape).
-  out = redact(
-    out,
-    /\b(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/g,
-    (g) => dayNumber(Number(g[0]), Number(g[1]), Number(g[2])),
-    cutoff,
-  );
-
-  // DD.MM.YYYY (European / German)
-  out = redact(
-    out,
-    /\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g,
-    (g) => dayNumber(Number(g[2]), Number(g[1]), Number(g[0])),
-    cutoff,
-  );
-
-  // Slashed dates — locale ambiguous. Redact if any reading is a valid date after T.
-  out = out.replace(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g, (match, a, b, c) => {
-    const d1 = dayNumber(Number(c), Number(b), Number(a)); // DD/MM/YYYY
-    const d2 = dayNumber(Number(c), Number(a), Number(b)); // MM/DD/YYYY
-    const readings = [d1, d2].filter((x): x is number => x !== null);
-    if (readings.length === 0) {
-      return match;
-    }
-    return readings.some((r) => r > cutoff) ? REDACTION : match;
-  });
-  out = redact(
-    out,
-    /\b(\d{4})\/(\d{1,2})\/(\d{1,2})\b/g,
-    (g) => dayNumber(Number(g[0]), Number(g[1]), Number(g[2])),
-    cutoff,
-  );
-
-  // (c) RFC 1123 / HTTP-date: "Wed, 02 Jun 2026 12:00:00 GMT" — run BEFORE the bare
-  // month-name patterns so the whole HTTP-date is consumed atomically.
-  out = redact(
-    out,
-    /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})\s+\d{1,2}:\d{2}:\d{2}\s+GMT\b/g,
-    (g) => {
-      const month = MONTHS[String(g[1] ?? "").toLowerCase()];
-      return month === undefined ? null : dayNumber(Number(g[2]), month, Number(g[0]));
-    },
-    cutoff,
-  );
-
-  // Month-name dates: "June 5, 2026", "Jun 5 2026", "5 June 2026", "5 Jun 2026"
-  out = redact(
-    out,
-    /\b([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})\b/g,
-    (g) => {
-      const month = MONTHS[String(g[0] ?? "").toLowerCase()];
-      return month === undefined ? null : dayNumber(Number(g[2]), month, Number(g[1]));
-    },
-    cutoff,
-  );
-  out = redact(
-    out,
-    /\b(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})\b/g,
-    (g) => {
-      const month = MONTHS[String(g[1] ?? "").toLowerCase()];
-      return month === undefined ? null : dayNumber(Number(g[2]), month, Number(g[0]));
-    },
-    cutoff,
-  );
+  out = redactAll(out, DATE_DETECTIONS, cutoff);
 
   // (d) Year-less month-day fragments — dm_search-only (see ScrubOptions): "June 9",
   // "Jun 9", "June 9th", "9 June", "9th June". Interpreted in T's calendar year,
-  // redacted only when strictly after T's month-day. A day directly followed by a
-  // 4-digit year (optionally comma-separated) is never touched here — the
-  // year-bearing rules above own those, and re-interpreting them in T's year would
-  // redact fully-dated past events ("June 9, 2025"). Runs last, after every
-  // year-bearing pattern has already consumed (or kept) its matches.
+  // redacted only when strictly after T's month-day. Runs last (see
+  // YEARLESS_DETECTIONS above for the ordering argument).
   if (options.redactYearlessMonthDay === true) {
-    out = redact(
-      out,
-      /\b([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?(?!\s*,?\s*\d{4})\b/g,
-      (g) => {
-        const month = MONTHS[String(g[0] ?? "").toLowerCase()];
-        return month === undefined ? null : dayNumber(yearOf(cutoff), month, Number(g[1]));
-      },
-      cutoff,
-    );
-    out = redact(
-      out,
-      /\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})(?!\s*,?\s*\d{4})\b/g,
-      (g) => {
-        const month = MONTHS[String(g[1] ?? "").toLowerCase()];
-        return month === undefined ? null : dayNumber(yearOf(cutoff), month, Number(g[0]));
-      },
-      cutoff,
-    );
+    out = redactAll(out, YEARLESS_DETECTIONS, cutoff);
   }
 
+  return out;
+}
+
+/**
+ * REWRITE, don't redact: replace every calendar date strictly after `asof` with
+ * the literal `replacement` string (dates on or before T pass through untouched —
+ * same cutoff discipline as scrubText). Used by the pi payload handler
+ * (W3.3 / G1.3, src/adapters/pi/payload.ts) for the ambient-date channel: the
+ * outgoing system prompt must read as a payload an honestly-dated harness at T
+ * would have produced, not as one with holes punched in it.
+ */
+export function rewritePostAsofDates(
+  text: string,
+  asof: string,
+  replacement: string,
+  options: ScrubOptions = {},
+): string {
+  const cutoff = asofDayNumber(asof);
+  const rules =
+    options.redactYearlessMonthDay === true
+      ? [...DATE_DETECTIONS, ...YEARLESS_DETECTIONS]
+      : [...DATE_DETECTIONS];
+  let out = text;
+  for (const rule of rules) {
+    out = out.replace(rule.re, (match, ...rest) => {
+      const groups = rest.slice(0, rest.length - 2).map(String);
+      const parsed = rule.parse(groups, cutoff);
+      return parsed !== null && parsed > cutoff ? replacement : match;
+    });
+  }
   return out;
 }
 

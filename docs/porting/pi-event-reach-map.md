@@ -49,6 +49,14 @@ rewrites are designed to be semantically invisible (the player never issued a co
 value to contradict), so they do not trip this — but the probe is now doubly motivated and
 has a live reproduction to build its break-mode against.
 
+### 3. Throwing from `before_provider_request` fails OPEN (W3.3 finding)
+pi 0.84.1's `emitBeforeProviderRequest` catches handler errors and proceeds with the
+ORIGINAL payload — so an exception is not a refusal mechanism on this event, it is a
+silent pass-through of the very content the handler meant to stop. The sanctioned
+fail-closed mechanism is safe substitution: return a replacement payload carrying zero
+refused bytes (the adapter's `REFUSED_PAYLOAD`, empty `messages` → provider rejects
+downstream). Every future pi handler on this event must follow the same rule.
+
 ## The block / mutate / result interaction (interaction-probe.mjs) — the W3 design basis
 
 A second probe resolved how `tool_call`, blocking, and `tool_result` interact, because the
