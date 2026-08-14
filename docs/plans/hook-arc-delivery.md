@@ -200,9 +200,9 @@ materializing the same world.
 - [x] W3 G1.2 result substitution + cache gate — PASS live (shared-world byte-identity, cache continuity)
 - [x] W3 G1.3 payload close gate — PASS live, reviewer content-grep zero; P11.2 RETIRED on pi, CHRONICLE addendum written
 - [x] W3 G1.4 injection census + channel probe hold + break — PASS live (exit 0 both modes)
-- [ ] W4.1 clock-oracle close: hold + break
-- [ ] W4.2 meta-inference probe: hold + break
-- [ ] W4.3 SPA detection: zero silent blanks, zero false positives
+- [x] W4.1 clock-oracle close (file mtimes) — landed b046bce; + W4.4 date-command rewrite to T (denial tell closed), gate G1.1b re-run PASS
+- [x] W4.2 meta-inference probe — landed 3cb47f6; mechanical mismatch detection; FOUND+FIXED W3.4 context-array truncation bug
+- [x] W4.3 SPA blank detection — landed; dual-signal+hard-floor, byte-identical missing-snapshot failure, 7-fixture matrix
 - [ ] W5.1 materializer gate
 - [ ] W5.2 hook-served git history gate (incl. idempotency split end-to-end)
 - [ ] W5.3 live verification grep clean
