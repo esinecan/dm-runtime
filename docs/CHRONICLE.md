@@ -323,3 +323,17 @@ than hiding them. What it did not produce is owner familiarity. The artifacts re
 decisions without recording the reasoning that produced them, and reasoning is what you
 need in order to make the *next* decision. The gap is not in the code. It is in the
 narration, and narration has to be written on purpose.
+
+---
+
+## Addendum (14.08.2026): P11.2 subsumed on the pi lane
+
+The hook arc (see `docs/plans/hook-arc-delivery.md` and
+`docs/results/w3-pi-hook-adapter-gates.md`) closed the ambient-date channel on pi at
+the `before_provider_request` payload layer — the adapter rewrites post-T dates and
+real-environment lines inside the outgoing payload itself, fail-closed by safe
+substitution. The G1.3 live gate passed with a reviewer content-grep of zero
+real-date/real-env hits. P11.2 as planned (mitm egress rewrite for pi) is therefore
+retired; the egress design remains on file for archetypes without payload reach.
+Native-tool interception (P10's shell gap, on pi) closed in the same wave at the
+`tool_call` layer.

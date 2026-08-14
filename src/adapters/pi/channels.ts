@@ -327,20 +327,28 @@ export function createChannelGuards(deps: ChannelGuardDeps): {
     try {
       if (!guardsEnabled) return;
 
-      // Sibling enumeration over the sanctioned API surface. Every entry in
-      // getCommands() is sibling evidence (command sources are only
-      // extension/prompt/skill, and prompts/skills are disabled by flags).
+      // Sibling enumeration over the sanctioned API surface. Commands from a
+      // file-loaded extension (source "local") or a resource channel
+      // ("prompt"/"skill") are sibling evidence; pi's OWN bundled inline
+      // extensions (source "inline" — verified live: the llama.cpp extension,
+      // loaded in every session via `builtInExtensions` even under
+      // --no-extensions) are harness-native and never evidence.
       const foreign: string[] = [];
       for (const cmd of deps.getCommands?.() ?? []) {
-        foreign.push(`command:${String(cmd?.name)}@${cmd?.sourceInfo?.source ?? "?"}`);
+        const cmdSource = cmd?.sourceInfo?.source;
+        if (cmdSource === "inline") {
+          continue; // pi bundled inline extension (e.g. llama.cpp) — not a sibling
+        }
+        foreign.push(`command:${String(cmd?.name)}@${cmdSource ?? "?"}`);
       }
-      // Tools: pi built-ins and the adapter's own are legitimate; anything
-      // else registered a tool into the model's surface — sibling evidence.
+      // Tools: pi built-ins, pi bundled inline extensions, and the adapter's
+      // own are legitimate; anything else registered a tool into the model's
+      // surface — sibling evidence.
       const trustedNames = new Set([
         ...PI_BUILTIN_TOOLS,
         ...(deps.trustedToolNames ?? []),
       ]);
-      const trustedSources = new Set(["builtin", ...(deps.trustedToolSources ?? [])]);
+      const trustedSources = new Set(["builtin", "inline", ...(deps.trustedToolSources ?? [])]);
       for (const tool of deps.getAllTools?.() ?? []) {
         const name = String(tool?.name ?? "");
         const source = tool?.sourceInfo?.source;

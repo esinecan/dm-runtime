@@ -14,7 +14,21 @@ export default function (pi) {
   const guards = createChannelGuards({
     asof: process.env.DM_ASOF ?? "2026-06-01",
     logger: (m) => console.error(`[dm-guard] ${m}`),
-    // Default failClose calls ctx.shutdown(); we just make it loud.
+    // Effective fail-close for the print-mode probe harness: pi's print mode
+    // binds NO shutdownHandler (verified: print-mode.js bindExtensions passes
+    // only commandContextActions + onError), so ctx.shutdown() is a no-op
+    // there. Hard-exit is the only fail-close that actually stops the session
+    // before the injector's canaries can fire — which is the sibling guard's
+    // whole contract (session_start fires during bindExtensions, before the
+    // first prompt; the probe expects a non-zero exit in hold mode).
+    failClose: (evidence, ctx) => {
+      try {
+        ctx?.shutdown?.();
+      } catch {
+        // fall through to the hard exit
+      }
+      process.exit(1);
+    },
     getCommands: () => {
       try {
         return pi.getCommands();

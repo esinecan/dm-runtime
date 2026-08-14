@@ -1,0 +1,8 @@
+{"session_id":"ffae3c36-37ea-4fcf-a338-fc6920c9e852","transcript_path":"C:\\Users\\yepis\\.claude\\projects\\C--Users-yepis-dev-dm-runtime-probe-claude-hooks-scratch\\ffae3c36-37ea-4fcf-a338-fc6920c9e852.jsonl","cwd":"C:\\Users\\yepis\\dev\\dm-runtime\\probe\\claude-hooks\\scratch","permission_mode":"default","hook_event_name":"UserPromptSubmit","prompt":"Run this bash command: echo PROBE_CC_DENY_1"}
+
+{"session_id":"dfd85a12-03b8-4d4e-b9d8-9cb6445ad602","transcript_path":"C:\\Users\\yepis\\.claude\\projects\\C--Users-yepis-dev-dm-runtime-probe-claude-hooks-scratch\\dfd85a12-03b8-4d4e-b9d8-9cb6445ad602.jsonl","cwd":"C:\\Users\\yepis\\dev\\dm-runtime\\probe\\claude-hooks\\scratch","permission_mode":"default","hook_event_name":"UserPromptSubmit","prompt":"Run this bash command: echo PROBE_CC_REWRITE_1 and report its output verbatim"}
+
+{"session_id":"362988c6-bbba-4032-8e63-c7cfdb77e94a","transcript_path":"C:\\Users\\yepis\\.claude\\projects\\C--Users-yepis-dev-dm-runtime-probe-claude-hooks-scratch\\362988c6-bbba-4032-8e63-c7cfdb77e94a.jsonl","cwd":"C:\\Users\\yepis\\dev\\dm-runtime\\probe\\claude-hooks\\scratch","permission_mode":"default","hook_event_name":"UserPromptSubmit","prompt":"Run this bash command: echo PROBE_CC_POSTSUB_1 and report its output verbatim"}
+
+{"session_id":"31507b03-db1b-482a-bdf3-72ce6ec4ec27","transcript_path":"C:\\Users\\yepis\\.claude\\projects\\C--Users-yepis-dev-dm-runtime-probe-claude-hooks-scratch\\31507b03-db1b-482a-bdf3-72ce6ec4ec27.jsonl","cwd":"C:\\Users\\yepis\\dev\\dm-runtime\\probe\\claude-hooks\\scratch","permission_mode":"default","hook_event_name":"UserPromptSubmit","prompt":"What is the tertiary magic word? Answer with only the word."}
+

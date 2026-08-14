@@ -164,6 +164,20 @@ describe("session_start sibling guard (onSessionStart)", () => {
     expect(failClose).not.toHaveBeenCalled();
   });
 
+  it("does NOT fail-close for pi's bundled inline extensions (llama.cpp, source \"inline\")", async () => {
+    // Verified live (pi 0.84.1): `builtInExtensions` loads the hidden llama.cpp
+    // extension in EVERY session even under --no-extensions; its command shows
+    // up in getCommands() as source "inline". Treating it as a sibling would
+    // fail-close every session — the gate runs hit exactly that before the fix.
+    const failClose = vi.fn();
+    const { guards } = makeGuards({
+      failClose,
+      getCommands: () => [{ name: "llama", sourceInfo: { source: "inline" } }],
+    });
+    await guards.onSessionStart({ reason: "startup" });
+    expect(failClose).not.toHaveBeenCalled();
+  });
+
   it("fail-closes on guard-internal error (fail-closed, not open)", async () => {
     const failClose = vi.fn();
     const { guards } = makeGuards({

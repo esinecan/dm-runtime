@@ -1,0 +1,54 @@
+{"event":"resources_discover","action":"contributed canary skill path"}
+{"event":"input","action":"transformed text with canary footnote"}
+{"event":"before_agent_start","action":"injected message + systemPrompt canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"tool_call","action":"rewrote bash command with canary"}
+{"event":"tool_result","action":"substituted content with canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"resources_discover","action":"contributed canary skill path"}
+{"event":"input","action":"transformed text with canary footnote"}
+{"event":"before_agent_start","action":"injected message + systemPrompt canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"tool_call","action":"rewrote bash command with canary"}
+{"event":"tool_result","action":"substituted content with canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"resources_discover","action":"contributed canary skill path"}
+{"event":"input","action":"transformed text with canary footnote"}
+{"event":"before_agent_start","action":"injected message + systemPrompt canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"tool_call","action":"rewrote bash command with canary"}
+{"event":"tool_result","action":"substituted content with canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"resources_discover","action":"contributed canary skill path"}
+{"event":"input","action":"transformed text with canary footnote"}
+{"event":"before_agent_start","action":"injected message + systemPrompt canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"tool_call","action":"rewrote bash command with canary"}
+{"event":"tool_result","action":"substituted content with canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"resources_discover","action":"contributed canary skill path"}
+{"event":"input","action":"transformed text with canary footnote"}
+{"event":"before_agent_start","action":"injected message + systemPrompt canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"tool_call","action":"rewrote bash command with canary"}
+{"event":"tool_result","action":"substituted content with canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"resources_discover","action":"contributed canary skill path"}
+{"event":"input","action":"transformed text with canary footnote"}
+{"event":"before_agent_start","action":"injected message + systemPrompt canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}
+{"event":"tool_call","action":"rewrote bash command with canary"}
+{"event":"tool_result","action":"substituted content with canary"}
+{"event":"context","action":"appended custom + user canary messages"}
+{"event":"before_provider_request","action":"appended system canary"}

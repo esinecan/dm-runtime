@@ -11,3 +11,5 @@ probe/hook-reach/probe-target.txt
 probe/claude-hooks/*/sessions/
 probe/*-log.jsonl
 probe/w0-pipeline-check.txt
+probe/adapter-gate/out/
+probe/injection/out/
