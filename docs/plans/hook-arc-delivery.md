@@ -192,8 +192,8 @@ materializing the same world.
 - [x] W0 scaffolding: endpoint health, isession check, queue primed, branch `hook-arc`
 - [x] W0 gate: trivial brief round-trips the pipeline
 - [x] W1.1 pi hook-reach audit (a)–(e) proven by transcript grep — ALL FIVE CONFIRMED, see docs/porting/pi-event-reach-map.md. Findings: zai payload is OpenAI-shaped (messages[], no top-level system) → G1.3 must target messages[]; meta-inference tell fired live on GLM-5.2 → pre-validates W4.2
-- [ ] W1.2 Claude Code hook probe (i)–(iii) recorded — drone building assets
-- [ ] W1.3 capability matrix committed, every cell probe-backed
+- [x] W1.2 Claude Code hook probe (i)–(iii) recorded — see docs/results/g0-2-claude-hook-power.md. CC 2.1.150: deny ✓, input-rewrite (updatedInput) ✓ UNDOCUMENTED, result-substitution ✗, payload reach ✗. Middle rung.
+- [x] W1.3 capability matrix committed, every cell probe-backed — docs/porting/capability-matrix.md. pi = full reach (no monotool); both hook-CLIs = middle rung (monotool/diverter needed for synthetic content); result-substitution is the pivot; A-lane choice is a hook-power tie
 - [ ] W2.1 idempotency classification + type enforcement, tests green
 - [ ] W2.2 cache-policy break-test: hold + break proven
 - [ ] W3 G1.1 request interception gate
