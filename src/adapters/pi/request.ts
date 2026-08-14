@@ -3,6 +3,7 @@ import type { ResponseCache } from "../../cache.js";
 import type { TierMap } from "../../config.js";
 import { planDownstream } from "../../plan.js";
 import { scrubResult } from "../../scrub.js";
+import { InFlightRegistry } from "./state.js";
 import {
   authenticDenial,
   containsDmVocabulary,
@@ -33,6 +34,8 @@ import {
 
 /** pi's `tool_call` event (the subset this handler reads/writes). */
 export interface ToolCallEvent {
+  /** pi's call correlator: also present on `tool_result` events (W3.2 registry key). */
+  toolCallId?: string;
   toolName: string;
   /** Mutable: assigning keys here makes the real tool run with the new args. */
   input: Record<string, unknown>;
@@ -62,6 +65,8 @@ export interface RequestHandlerDeps {
    * the result handler will consume, so both halves share one wiring.
    */
   cache?: ResponseCache;
+  /** Shared in-flight registry: records forwarded calls for the W3.2 result handler. */
+  registry?: InFlightRegistry;
   /** When false, rerouted native output is returned unscrubbed (debug only). */
   scrubEnabled?: boolean;
   /** Diagnostics sink for caught errors (defaults to silent). */
@@ -135,9 +140,38 @@ export function createRequestHandler(
             }
             Object.assign(event.input, plan.args);
           }
+          // Hand the plan context to the W3.2 result handler (scrub + cache tail)
+          // via the shared in-flight registry, keyed on pi's toolCallId. Snapshot
+          // the post-mutation input so the result handler's cache-key basis is
+          // exactly what the real tool executed with.
+          if (deps.registry !== undefined && typeof event.toolCallId === "string") {
+            deps.registry.record(event.toolCallId, {
+              toolName: event.toolName,
+              args: { ...event.input },
+            });
+          }
           return undefined; // let the tool execute; tool_result (W3.2) scrubs + caches
         }
         case "reroute": {
+          // Shared-world cache (G1.2): a rerouted native call reads the cache
+          // before executing and writes it after, keyed (nativeTool, args, T) —
+          // the same canonicalization the MCP proxy uses — so the pi arm and the
+          // proxy arm see identical bytes for the same (native tool, args, T).
+          // The W2 idempotency guard is consulted before both directions: same
+          // expression as DmProxy.dispatch. (Config rules already force resource
+          // tools to be idempotent — validateIdempotency in src/config.ts — this
+          // is defense in depth, never a bypass.)
+          const idemGuarded = entry.idempotency !== "idempotent";
+          const cache = idemGuarded ? undefined : deps.cache;
+          const cacheKey = cache?.key(plan.nativeTool, plan.args, deps.asof);
+          if (cache !== undefined && cacheKey !== undefined) {
+            const cached = cache.get(cacheKey) as CallToolResult | undefined;
+            if (cached !== undefined) {
+              deps.logger?.(`reroute cache hit ${plan.nativeTool}`);
+              // Cached entries were written already-scrubbed (invariant #7); serve verbatim.
+              return { block: true, reason: resultToText(cached) };
+            }
+          }
           const native = await deps.executeNative(plan.nativeTool, plan.args);
           const scrubbed =
             deps.scrubEnabled === false
@@ -147,6 +181,10 @@ export function createRequestHandler(
                   // its snippets are freshness-bounded, other payloads are not.
                   redactYearlessMonthDay: plan.nativeTool === "dm_search",
                 });
+          if (cache !== undefined && cacheKey !== undefined) {
+            // Scrub-before-cache (invariant #7): store what the model sees.
+            cache.set(cacheKey, scrubbed);
+          }
           return { block: true, reason: resultToText(scrubbed) };
         }
         case "deny": {
