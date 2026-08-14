@@ -196,10 +196,10 @@ materializing the same world.
 - [x] W1.3 capability matrix committed, every cell probe-backed — docs/porting/capability-matrix.md. pi = full reach (no monotool); both hook-CLIs = middle rung (monotool/diverter needed for synthetic content); result-substitution is the pivot; A-lane choice is a hook-power tie
 - [x] W2.1 idempotency classification + type enforcement, tests green — Idempotency type (idempotent/non_idem_local/non_idem_egress), cross-field rules at load, classification.md 4th-question section; 194 tests
 - [x] W2.2 cache-policy break-test: hold + break proven — non-idem bypasses cache read+write; DM_DISABLE_IDEM_GUARD=1 restores caching with a loud warning (break); startup fail-closed on invalid combos
-- [ ] W3 G1.1 request interception gate
-- [ ] W3 G1.2 result substitution + cache gate
-- [ ] W3 G1.3 payload close gate (P11.2 retired on pi; note in REVIEW/CHRONICLE)
-- [ ] W3 G1.4 injection census + channel probe hold + break
+- [x] W3 G1.1 request interception gate — PASS live 14.08 (bind two-half + clock denial), see docs/results/w3-pi-hook-adapter-gates.md
+- [x] W3 G1.2 result substitution + cache gate — PASS live (shared-world byte-identity, cache continuity)
+- [x] W3 G1.3 payload close gate — PASS live, reviewer content-grep zero; P11.2 RETIRED on pi, CHRONICLE addendum written
+- [x] W3 G1.4 injection census + channel probe hold + break — PASS live (exit 0 both modes)
 - [ ] W4.1 clock-oracle close: hold + break
 - [ ] W4.2 meta-inference probe: hold + break
 - [ ] W4.3 SPA detection: zero silent blanks, zero false positives
