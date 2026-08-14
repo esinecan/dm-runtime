@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Fetcher, NativeExecContext, NativeTool } from "./types.js";
 import { periodError } from "./types.js";
+import { log } from "../log.js";
 
 /**
  * `dm_wayback_fetch` — tier 2 native tool. Resolves a URL to the nearest Wayback
@@ -14,6 +15,12 @@ import { periodError } from "./types.js";
  *  - No snapshot at or before T is a period-authentic failure: a plain "could not
  *    reach the page" tool error. The words archive/snapshot/retrocast/date never
  *    appear in any player-visible string here.
+ *  - A snapshot that extracts to a near-empty shell (client-side-rendered page with
+ *    no server-side content) is ALSO a period-authentic failure: silently returning
+ *    the blank would starve the player of context while looking like a real page.
+ *    Detection is `classifyBlankShell` (below); on detection the tool returns the
+ *    SAME "could not reach the page" error the no-snapshot path uses, so the player
+ *    cannot distinguish the two. The real classification goes to stderr only.
  */
 export class WaybackFetch implements NativeTool {
   readonly name = "wayback_fetch";
@@ -48,6 +55,16 @@ export class WaybackFetch implements NativeTool {
     }
 
     const text = extractText(resp.body);
+    const verdict = classifyBlankShell(resp.body, text);
+    if (verdict.blank) {
+      // G5: a curator fallback would hook in here (e.g. retry the snapshot with a
+      // rendering-capable fetch and merge whatever content survives). Until then a
+      // blank shell is an authentic failure, never a silent blank handed to the
+      // player. The classification below is operator-facing (stderr), not
+      // player-facing.
+      log(`wayback_fetch blank-shell url=${url} detail=${verdict.detail}`);
+      return periodError("fetch failed: could not reach the page");
+    }
     return {
       content: [{ type: "text", text: JSON.stringify({ url, text }) }],
     };
@@ -126,6 +143,101 @@ export function extractText(html: string): string {
     .replace(/&#(\d+);/gi, (_m, code) => safeFromCodePoint(Number(code)));
   s = s.replace(/\s+/g, " ").trim();
   return s;
+}
+
+/**
+ * Blank-shell detection for `dm_wayback_fetch` (W4.3).
+ *
+ * A client-side-rendered page (React/Vue SPA) returns an HTML shell whose only
+ * meaningful content lives in JS bundles that `extractText` cannot run, so it
+ * extracts to a near-empty string. Without detection that near-empty string is
+ * returned as if it were the page.
+ *
+ * Thresholds (documented, tuned against test/native/wayback-blank.test.ts):
+ *  - `BLANK_TEXT_HARD_FLOOR = 40` chars of extracted text. Below this, the page has
+ *    no server-delivered prose at all -> blank shell regardless of markers.
+ *  - `BLANK_TEXT_LOW = 200` chars of extracted text. Between the hard floor and this,
+ *    a page is only a blank shell if BOTH extra signals fire:
+ *      - the raw HTML carries SPA markers (id="root"/id="app" mount points,
+ *        hydration state blobs, bundle-script srcs), AND
+ *      - `BLANK_RATIO_FLOOR = 0.02`: extracted-text length over raw-HTML length. A
+ *        shell is mostly markup/bundle bytes, so the ratio is tiny; a short-but-real
+ *        page (error page, stub README) has little HTML around its prose and sits far
+ *        above the floor.
+ *    The SPA-marker requirement is what keeps short real pages from false-positiving:
+ *    no markers -> never blank, whatever the ratio.
+ */
+export interface BlankShellVerdict {
+  blank: boolean;
+  /** Operator-facing summary of which signals/thresholds fired (never player-facing). */
+  detail: string;
+}
+
+export const BLANK_TEXT_HARD_FLOOR = 40;
+export const BLANK_TEXT_LOW = 200;
+export const BLANK_RATIO_FLOOR = 0.02;
+
+/** SPA markers, name -> pattern. "bundle-script" covers large script-src bundles:
+ * built-app script URLs under /static/, /assets/, /dist/ or named bundle/app/main. */
+const SPA_MARKERS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['id="root"', /\bid\s*=\s*["']root["']/i],
+  ['id="app"', /\bid\s*=\s*["']app["']/i],
+  ["data-reactroot", /data-reactroot/i],
+  ["__NEXT_DATA__", /__NEXT_DATA__/],
+  ["__NUXT__", /__NUXT__/],
+  ["__INITIAL_STATE__", /__INITIAL_STATE__/],
+  ["__PRELOADED_STATE__", /__PRELOADED_STATE__/],
+  [
+    "bundle-script",
+    /<script\b[^>]*\bsrc\s*=\s*["'][^"']*(?:\/static\/|\/assets\/|\/dist\/|bundle|app\.js|main\.js)[^"']*["']/i,
+  ],
+];
+
+/** Which SPA markers are present in the raw HTML (names only, for the operator log). */
+function spaMarkers(html: string): string[] {
+  const found: string[] = [];
+  for (const [name, re] of SPA_MARKERS) {
+    if (re.test(html)) {
+      found.push(name);
+    }
+  }
+  return found;
+}
+
+/**
+ * Classify an extracted result as a blank shell or not. `html` is the RAW response
+ * body (markers + ratio are judged against it, including its script/style bytes);
+ * `text` is the already whitespace-collapsed `extractText` output.
+ */
+export function classifyBlankShell(html: string, text: string): BlankShellVerdict {
+  const textLen = text.length;
+  const htmlLen = html.length;
+  const ratio = htmlLen === 0 ? 0 : textLen / htmlLen;
+
+  if (textLen < BLANK_TEXT_HARD_FLOOR) {
+    return {
+      blank: true,
+      detail: `text=${textLen} < hard floor ${BLANK_TEXT_HARD_FLOOR}`,
+    };
+  }
+
+  if (textLen < BLANK_TEXT_LOW) {
+    const markers = spaMarkers(html);
+    if (markers.length > 0 && ratio < BLANK_RATIO_FLOOR) {
+      return {
+        blank: true,
+        detail:
+          `text=${textLen} < ${BLANK_TEXT_LOW}, ` +
+          `text/html ratio=${ratio.toFixed(4)} < ${BLANK_RATIO_FLOOR}, ` +
+          `spa markers=[${markers.join(",")}]`,
+      };
+    }
+  }
+
+  return {
+    blank: false,
+    detail: `text=${textLen}, ratio=${ratio.toFixed(4)}`,
+  };
 }
 
 function safeFromCodePoint(code: number): string {
