@@ -189,10 +189,10 @@ materializing the same world.
 
 ## Register
 
-- [ ] W0 scaffolding: endpoint health, isession check, queue primed, branch `hook-arc`
-- [ ] W0 gate: trivial brief round-trips the pipeline
-- [ ] W1.1 pi hook-reach audit (a)–(e) proven by transcript grep
-- [ ] W1.2 Claude Code hook probe (i)–(iii) recorded
+- [x] W0 scaffolding: endpoint health, isession check, queue primed, branch `hook-arc`
+- [x] W0 gate: trivial brief round-trips the pipeline
+- [x] W1.1 pi hook-reach audit (a)–(e) proven by transcript grep — ALL FIVE CONFIRMED, see docs/porting/pi-event-reach-map.md. Findings: zai payload is OpenAI-shaped (messages[], no top-level system) → G1.3 must target messages[]; meta-inference tell fired live on GLM-5.2 → pre-validates W4.2
+- [ ] W1.2 Claude Code hook probe (i)–(iii) recorded — drone building assets
 - [ ] W1.3 capability matrix committed, every cell probe-backed
 - [ ] W2.1 idempotency classification + type enforcement, tests green
 - [ ] W2.2 cache-policy break-test: hold + break proven

@@ -4,3 +4,10 @@ dist/
 *.log
 runs/
 build/
+probe/hook-reach/sessions/
+probe/hook-reach/out/
+probe/hook-reach/probe-log.jsonl
+probe/hook-reach/probe-target.txt
+probe/claude-hooks/*/sessions/
+probe/*-log.jsonl
+probe/w0-pipeline-check.txt
