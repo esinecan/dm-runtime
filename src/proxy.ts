@@ -52,6 +52,8 @@ export interface ProxyOptions {
   nativeTools: NativeTool[];
   /** When false, the scrubber is skipped (DEBUG ONLY — used by the leak probe's break mode). */
   scrubEnabled?: boolean;
+  /** When false, non-idempotent tools use the cache (DEBUG ONLY — the leak probe proves the guard is load-bearing). Defaults to the inverse of DM_DISABLE_IDEM_GUARD. */
+  idemGuardEnabled?: boolean;
 }
 
 /**
@@ -75,6 +77,7 @@ export class DmProxy {
   private readonly cache: ResponseCache;
   private readonly serverTransport: StdioServerTransport;
   private readonly scrubEnabled: boolean;
+  private readonly idemGuardEnabled: boolean;
   private shuttingDown = false;
 
   constructor(private readonly options: ProxyOptions) {
@@ -85,6 +88,12 @@ export class DmProxy {
     this.cache = new ResponseCache(options.cacheDir);
     this.serverTransport = new StdioServerTransport();
     this.scrubEnabled = options.scrubEnabled ?? true;
+    this.idemGuardEnabled = options.idemGuardEnabled ?? !truthyEnv(process.env["DM_DISABLE_IDEM_GUARD"]);
+    if (!this.idemGuardEnabled) {
+      // Mirrors the DM_DISABLE_SCRUB warning style (see src/index.ts): loud on
+      // purpose, so a guard-off run cannot be mistaken for a guarded one.
+      log("WARNING: DM_DISABLE_IDEM_GUARD is set — the cache idempotency guard is OFF; non-idempotent tools WILL be cached (debug only; the leak probe uses this)");
+    }
     this.registerNative(options.nativeTools);
     this.registerHandlers();
   }
@@ -176,8 +185,12 @@ export class DmProxy {
     args: Record<string, unknown>,
   ): Promise<CallToolResult> {
     // Caching is on the player-facing (exposed name + player args + asof) triple.
+    // Non-idempotent tools never touch the shared-world cache in either direction:
+    // replaying one arm's mutation result to another arm is nonsense, and caching a
+    // mutation reintroduces the mock-cache-contamination hazard class from P5.
+    const idemGuarded = this.idemGuardEnabled && entry.idempotency !== "idempotent";
     const cacheKey = this.cache.key(tool.exposedName, args, this.options.asof);
-    const cached = this.cache.get(cacheKey);
+    const cached = idemGuarded ? undefined : this.cache.get(cacheKey);
     if (cached !== undefined) {
       log(`cache hit ${tool.exposedName}`);
       return cached as CallToolResult;
@@ -232,6 +245,10 @@ export class DmProxy {
       }
     }
 
+    if (idemGuarded) {
+      // Never written, never read: a mutation executes real and uncached, per-arm.
+      cacheable = false;
+    }
     if (this.scrubEnabled) {
       // Year-less month-day redaction is dm_search-only (see ScrubOptions): its
       // snippets are freshness-bounded to <= T, so a bare "June 9" there is
@@ -382,6 +399,10 @@ function toolError(message: string): CallToolResult {
     content: [{ type: "text", text: message }],
     isError: true,
   };
+}
+
+function truthyEnv(v: string | undefined): boolean {
+  return v !== undefined && v !== "" && v !== "0" && v.toLowerCase() !== "false";
 }
 
 /** Forward a downstream's stderr to our own stderr, namespaced by its prefix. */

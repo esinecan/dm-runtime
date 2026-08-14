@@ -194,8 +194,8 @@ materializing the same world.
 - [x] W1.1 pi hook-reach audit (a)–(e) proven by transcript grep — ALL FIVE CONFIRMED, see docs/porting/pi-event-reach-map.md. Findings: zai payload is OpenAI-shaped (messages[], no top-level system) → G1.3 must target messages[]; meta-inference tell fired live on GLM-5.2 → pre-validates W4.2
 - [x] W1.2 Claude Code hook probe (i)–(iii) recorded — see docs/results/g0-2-claude-hook-power.md. CC 2.1.150: deny ✓, input-rewrite (updatedInput) ✓ UNDOCUMENTED, result-substitution ✗, payload reach ✗. Middle rung.
 - [x] W1.3 capability matrix committed, every cell probe-backed — docs/porting/capability-matrix.md. pi = full reach (no monotool); both hook-CLIs = middle rung (monotool/diverter needed for synthetic content); result-substitution is the pivot; A-lane choice is a hook-power tie
-- [ ] W2.1 idempotency classification + type enforcement, tests green
-- [ ] W2.2 cache-policy break-test: hold + break proven
+- [x] W2.1 idempotency classification + type enforcement, tests green — Idempotency type (idempotent/non_idem_local/non_idem_egress), cross-field rules at load, classification.md 4th-question section; 194 tests
+- [x] W2.2 cache-policy break-test: hold + break proven — non-idem bypasses cache read+write; DM_DISABLE_IDEM_GUARD=1 restores caching with a loud warning (break); startup fail-closed on invalid combos
 - [ ] W3 G1.1 request interception gate
 - [ ] W3 G1.2 result substitution + cache gate
 - [ ] W3 G1.3 payload close gate (P11.2 retired on pi; note in REVIEW/CHRONICLE)

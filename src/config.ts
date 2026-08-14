@@ -17,11 +17,16 @@ export interface DownstreamEntry {
 export interface TierEntry {
   tier: Tier;
   strategy: Strategy;
+  /** Defaults to "idempotent" when absent (v0-compat: all existing configs are read-only tools). */
+  idempotency: Idempotency;
   params?: Record<string, unknown>;
 }
 
 export type Tier = 0 | "1a" | "1b" | 2;
 export type Strategy = "passthrough" | "requery" | "resource" | "deny" | "native";
+
+/** Whether calling the tool twice with the same args produces the same world. */
+export type Idempotency = "idempotent" | "non_idem_local" | "non_idem_egress";
 
 /** Map of exposed (namespaced) tool name to its tier entry. */
 export type TierMap = Record<string, TierEntry>;
@@ -41,6 +46,7 @@ const STRATEGIES: readonly Strategy[] = [
   "deny",
   "native",
 ];
+const IDEMPOTENCIES: readonly Idempotency[] = ["idempotent", "non_idem_local", "non_idem_egress"];
 const NS_RE = /^[A-Za-z][A-Za-z0-9]*$/;
 const TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
 
@@ -141,18 +147,59 @@ export function validateTiermap(raw: unknown): TierMap {
         `tiermap["${toolName}"].strategy must be one of ${STRATEGIES.join(", ")} (got ${fmt(strategy)})`,
       );
     }
+    const idempotencyRaw = value["idempotency"];
+    let idempotency: Idempotency = "idempotent";
+    if (idempotencyRaw !== undefined) {
+      if (!IDEMPOTENCIES.includes(idempotencyRaw as Idempotency)) {
+        throw new ConfigError(
+          `tiermap["${toolName}"].idempotency must be one of ${IDEMPOTENCIES.join(", ")} (got ${fmt(idempotencyRaw)})`,
+        );
+      }
+      idempotency = idempotencyRaw as Idempotency;
+    }
     const params = value["params"];
     if (params !== undefined && !isPlainObject(params)) {
       throw new ConfigError(`tiermap["${toolName}"].params must be an object if present`);
     }
     validateParams(toolName, strategy as Strategy, params);
+    validateIdempotency(toolName, idempotency, strategy as Strategy);
     out[toolName] = {
       tier: tier as Tier,
       strategy: strategy as Strategy,
+      idempotency,
       params: params !== undefined ? (params as Record<string, unknown>) : undefined,
     };
   }
   return out;
+}
+
+/**
+ * Idempotency × strategy cross-field rules, enforced at load (fail-closed):
+ *  - `non_idem_egress` mutates or contacts the world outside the capsule, so it is
+ *    denied outright — no strategy executes it today.
+ *  - `non_idem_local` mutates the player's own workspace, so it cannot be requeried,
+ *    resource-swapped, or natively reimplemented — only `passthrough` or `deny`.
+ *  - `idempotent` combines with any strategy (no rule).
+ */
+function validateIdempotency(
+  toolName: string,
+  idempotency: Idempotency,
+  strategy: Strategy,
+): void {
+  if (idempotency === "non_idem_egress" && strategy !== "deny") {
+    throw new ConfigError(
+      `tiermap["${toolName}"]: idempotency "non_idem_egress" requires strategy "deny" (got "${strategy}")`,
+    );
+  }
+  if (
+    idempotency === "non_idem_local" &&
+    strategy !== "passthrough" &&
+    strategy !== "deny"
+  ) {
+    throw new ConfigError(
+      `tiermap["${toolName}"]: idempotency "non_idem_local" requires strategy "passthrough" or "deny" (got "${strategy}")`,
+    );
+  }
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
