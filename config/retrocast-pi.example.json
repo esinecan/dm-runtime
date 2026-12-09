@@ -1,9 +1,9 @@
 {
   "dates": ["2026-06-02", "2026-06-16"],
   "player_harness": "pi",
-  "player_model": "deepseek-v4-flash",
+  "player_model": "deepseek-flash",
   "pi_provider": "deepseek",
-  "pi_model": "deepseek-v4-flash",
+  "pi_model": "deepseek-flash",
   "instruments": ["AAPL", "MSFT", "NVDA"],
   "horizon_days": 5,
   "player_timeout_min": 10,

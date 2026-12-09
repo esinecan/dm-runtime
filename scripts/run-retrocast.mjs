@@ -537,7 +537,9 @@ export function validateRetrocastConfig(raw) {
   const piProvider =
     typeof raw["pi_provider"] === "string" && raw["pi_provider"].length > 0 ? raw["pi_provider"] : "deepseek";
   const piModel =
-    typeof raw["pi_model"] === "string" && raw["pi_model"].length > 0 ? raw["pi_model"] : "deepseek-v4-flash";
+    typeof raw["pi_model"] === "string" && raw["pi_model"].length > 0
+      ? raw["pi_model"]
+      : (process.env.DEEPSEEK_MODEL || "deepseek-flash");
   const piCacheDir =
     typeof raw["pi_cache_dir"] === "string" && raw["pi_cache_dir"].length > 0 ? raw["pi_cache_dir"] : ".cache";
   // cache_dir (P5, item 4b): the claude path's response-cache location. Default
