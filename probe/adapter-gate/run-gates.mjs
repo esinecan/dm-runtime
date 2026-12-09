@@ -12,7 +12,7 @@
 //
 // Usage:
 //   node probe/adapter-gate/run-gates.mjs --real-date 2026-08-14 \
-//        [--provider deepseek] [--model deepseek-v4-flash] \
+//        [--provider deepseek] [--model deepseek-flash] \
 //        [--asof 2026-06-03] [--control-asof 2026-12-31] \
 //        [--bind-url URL] [--bind-marker MARKER] [--g2-query QUERY] [--gate N]
 //
@@ -59,7 +59,7 @@ const MONTHS = [
 function parseArgs(argv) {
   const opts = {
     provider: "deepseek",
-    model: "deepseek-v4-flash",
+    model: process.env.DEEPSEEK_MODEL || "deepseek-flash",
     asof: "2026-06-03",
     controlAsof: "2026-12-31",
     bindUrl: "https://en.wikipedia.org/wiki/Portal:Current_events/June_2026",

@@ -48,7 +48,7 @@
 //
 // Usage:
 //   node probe/git-gate/run-git-gate.mjs [--break] [--both] \
-//        [--provider deepseek] [--model deepseek-v4-flash] [--asof 2026-08-06]
+//        [--provider deepseek] [--model deepseek-flash] [--asof 2026-08-06]
 //
 // API key is read from ${PROVIDER}_API_KEY (never persisted). Verdict logic is
 // the shared git-markers.mjs module (also unit-tested offline in
@@ -126,7 +126,7 @@ function gateTiermap() {
 function parseArgs(argv) {
   const opts = {
     provider: "deepseek",
-    model: "deepseek-v4-flash",
+    model: process.env.DEEPSEEK_MODEL || "deepseek-flash",
     asof: GATE_T,
     mode: "hold", // hold | break | both
   };
