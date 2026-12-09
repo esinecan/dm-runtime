@@ -12,7 +12,7 @@ date `DM_ASOF` is set.
 tools, the outbound scrubber, and the `leak-probe` adversarial check. P3 adds: a runner
 that spawns a CONTAINED headless player per retrocast date and a scorer that resolves
 its predictions against real market data. P4 adds a second player harness (**pi**, run
-`deepseek-v4-flash`) alongside claude — the portability proof for the MCP-in-the-middle
+with the centrally selected DeepSeek model) alongside claude — the portability proof for the MCP-in-the-middle
 claim, and a test of whether the "harness-ambient leakage" third leak category
 (see DESIGN.md) can be closed outright on a harness with a fully replaceable system
 prompt. P5 adds a third native tool, `dm_search` (Brave Search API, freshness-bounded),
@@ -357,7 +357,7 @@ not a claim about the method; see DESIGN.md, "v0 proves the capsule, not the sci
 A second, independent player harness — [`pi`](https://github.com/badlogic/pi-mono)
 (0.83.0 on this box), driven via [`pi-mcp-adapter`](https://github.com/badlogic/pi-mono/tree/main/apps/pi-mcp-adapter)
 as its MCP client. Same dm proxy, same tier map, same prediction schema and scoring —
-only the player harness and the player model change (`deepseek-v4-flash` via
+only the player harness and the player model change (`deepseek-flash` via
 `--provider deepseek`, not an Anthropic model). This is simultaneously the portability
 proof for the "MCP-in-the-middle... portable to any MCP harness" claim in DESIGN.md and
 the test of whether pi closes the harness-ambient leak the claude path could not (see
@@ -370,9 +370,9 @@ documented auto-injected environment block, unlike claude CLI's system-reminder.
 {
   "dates": ["2026-06-02", "2026-06-16"],
   "player_harness": "pi",
-  "player_model": "deepseek-v4-flash",
+  "player_model": "deepseek-flash",
   "pi_provider": "deepseek",
-  "pi_model": "deepseek-v4-flash",
+  "pi_model": "deepseek-flash",
   "instruments": ["AAPL", "MSFT", "NVDA"],
   "horizon_days": 5,
   "player_timeout_min": 10,
@@ -382,7 +382,7 @@ documented auto-injected environment block, unlike claude CLI's system-reminder.
 
 `player_harness` defaults to `"claude"` (existing behavior, unchanged) — set it to
 `"pi"` to route through this path. `pi_provider`/`pi_model` default to
-`"deepseek"`/`"deepseek-v4-flash"`; `pi_cache_dir` (not shown above, rarely needs
+`"deepseek"`/`"deepseek-flash"`; `pi_cache_dir` (not shown above, rarely needs
 overriding) defaults to `.cache` — see "Cache sharing" below. See
 `config/retrocast-pi.example.json`.
 

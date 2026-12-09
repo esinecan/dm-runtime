@@ -286,7 +286,7 @@ describe("validateRetrocastConfig", () => {
     const cfg = validateRetrocastConfig(base);
     expect(cfg.player_harness).toBe("claude");
     expect(cfg.pi_provider).toBe("deepseek");
-    expect(cfg.pi_model).toBe("deepseek-v4-flash");
+    expect(cfg.pi_model).toBe(process.env.DEEPSEEK_MODEL || "deepseek-flash");
     expect(cfg.pi_cache_dir).toBe(".cache");
   });
 
@@ -362,7 +362,7 @@ describe("buildPiMcpConfig", () => {
 });
 
 describe("buildPiPrimeArgs", () => {
-  const args = buildPiPrimeArgs({ provider: "deepseek", model: "deepseek-v4-flash", apiKey: "sk-super-secret" });
+  const args = buildPiPrimeArgs({ provider: "deepseek", model: "deepseek-flash", apiKey: "sk-super-secret" });
 
   it("passes the literal api key value (not the env var name)", () => {
     expect(args).toContain("sk-super-secret");
@@ -392,7 +392,7 @@ describe("buildPiPrimeArgs", () => {
 describe("buildPiRunArgs", () => {
   const args = buildPiRunArgs({
     provider: "deepseek",
-    model: "deepseek-v4-flash",
+    model: "deepseek-flash",
     apiKey: "sk-super-secret",
     systemPrompt: "Today is 2026-06-02. Research AAPL.",
     userPrompt: "Begin now.",
@@ -441,7 +441,7 @@ describe("redactSecret / redactArgsList / formatPiArgsForLog", () => {
   it("redacts the secret out of a full constructed argv (the real never-persist-the-key path)", () => {
     const args = buildPiRunArgs({
       provider: "deepseek",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       apiKey: "sk-super-secret",
       systemPrompt: "Today is 2026-06-02.",
       userPrompt: "Begin now.",

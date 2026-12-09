@@ -1,0 +1,5 @@
+interface:
+  display_name: "DM creator"
+  short_description: "Compile a dated retrocast capsule for dm-runtime"
+policy:
+  allow_implicit_invocation: false

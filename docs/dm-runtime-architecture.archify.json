@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "dm-runtime — the time-frozen capsule",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "viewBox": [1370, 610],
+    "repository": {
+      "url": "https://github.com/esinecan/dm-runtime",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "8a588e5309512a0024929d1f07ee54690fcd4d17"
+    }
+  },
+  "components": [
+    { "id": "runner", "type": "backend", "label": "Runner + Scorer", "sublabel": "per-date player + scoring", "tag": "unfrozen", "pos": [20, 270], "size": [165, 62], "sources": [
+      { "path": "scripts/run-retrocast.mjs", "label": "runner" },
+      { "path": "scripts/score-retrocast.mjs", "label": "scorer" }
+    ] },
+    { "id": "player", "type": "backend", "label": "Contained player", "sublabel": "claude -p / pi · today is T", "tag": "1 per date", "pos": [250, 120], "size": [180, 62] },
+    { "id": "pi_adapter", "type": "backend", "label": "pi extension adapter", "sublabel": "dm core in-process", "tag": "W3", "pos": [250, 430], "size": [180, 62], "sources": [
+      { "path": "src/adapters/pi/extension.ts", "label": "entry point" }
+    ] },
+    { "id": "downstream", "type": "external", "label": "Downstream MCP server", "sublabel": "MCP client · <ns>_<tool>", "tag": "optional", "pos": [515, 25], "size": [180, 62] },
+    { "id": "dm_proxy", "type": "backend", "label": "dm-proxy", "sublabel": "stdio MCP server", "tag": "the capsule", "pos": [520, 200], "size": [170, 66], "sources": [
+      { "path": "src/proxy.ts", "label": "DmProxy" },
+      { "path": "src/index.ts", "label": "entry" }
+    ] },
+    { "id": "natives", "type": "backend", "label": "Native dm tools", "sublabel": "no downstream · dm_* namespace", "pos": [770, 200], "size": [195, 66], "sources": [
+      { "path": "src/native/index.ts", "label": "registry" },
+      { "path": "src/native/market.ts", "label": "market" },
+      { "path": "src/native/search.ts", "label": "search" }
+    ] },
+    { "id": "tiermap", "type": "database", "label": "Tier map + downstreams", "sublabel": "config/*.json", "tag": "fail-closed", "pos": [520, 350], "size": [170, 66], "sources": [
+      { "path": "config/tiermap.json", "label": "tiermap" },
+      { "path": "config/downstreams.json", "label": "downstreams" }
+    ] },
+    { "id": "scrubber", "type": "security", "label": "Outbound scrubber", "sublabel": "dates > T → […]", "tag": "belt-and-braces", "pos": [770, 350], "size": [175, 66], "sources": [
+      { "path": "src/scrub.ts", "label": "scrubResult" }
+    ] },
+    { "id": "cache", "type": "database", "label": "Response cache", "sublabel": "sha256(tool+args+T)", "tag": "shared world", "pos": [520, 480], "size": [165, 66], "sources": [
+      { "path": "src/cache.ts", "label": "ResponseCache" }
+    ] },
+    { "id": "wayback", "type": "cloud", "label": "Wayback Machine", "sublabel": "CDX + id_ snapshot", "pos": [1180, 80], "size": [150, 62] },
+    { "id": "yahoo", "type": "cloud", "label": "Yahoo Finance v8", "sublabel": "chart API · bars ≤ T", "pos": [1180, 250], "size": [150, 62] },
+    { "id": "brave", "type": "cloud", "label": "Brave Search API", "sublabel": "freshness ≤ T", "pos": [1180, 420], "size": [150, 62] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Control plane — unfrozen", "wraps": ["runner"], "pad": 18 },
+    { "kind": "region", "label": "Player session — one per date T", "wraps": ["player", "pi_adapter"], "pad": 18 },
+    { "kind": "security-group", "label": "dm-proxy capsule · DM_ASOF = T", "wraps": ["dm_proxy", "natives", "tiermap", "scrubber", "cache"], "pad": 22 }
+  ],
+  "connections": [
+    { "from": "runner", "to": "player", "label": "spawns one per date T", "variant": "emphasis", "labelAt": [217, 240] },
+    { "from": "runner", "to": "pi_adapter", "label": "loads dm extension (pi -e)", "variant": "dashed", "labelAt": [217, 360] },
+    { "from": "player", "to": "dm_proxy", "label": "stdio · dm_*", "variant": "emphasis", "labelAt": [475, 240] },
+    { "from": "pi_adapter", "to": "tiermap", "label": "same tiermap", "labelAt": [475, 425] },
+    { "from": "tiermap", "to": "dm_proxy", "label": "gates every call", "variant": "security", "fromSide": "top", "toSide": "bottom", "labelAt": [540, 308] },
+    { "from": "dm_proxy", "to": "natives", "label": "dispatch", "variant": "emphasis", "labelAt": [730, 233] },
+    { "from": "dm_proxy", "to": "downstream", "label": "MCP client mount · <ns>_<tool>", "fromSide": "top", "toSide": "bottom", "labelAt": [605, 143] },
+    { "from": "dm_proxy", "to": "scrubber", "label": "every outbound result", "variant": "security", "fromSide": "bottom", "toSide": "top", "labelAt": [720, 310] },
+    { "from": "scrubber", "to": "cache", "label": "scrubbed result", "fromSide": "bottom", "toSide": "top", "labelAt": [720, 448] },
+    { "from": "natives", "to": "wayback", "label": "CDX nearest snapshot ≤ T", "labelAt": [1100, 111] },
+    { "from": "natives", "to": "yahoo", "label": "daily bars ≤ T", "labelAt": [1130, 281] },
+    { "from": "natives", "to": "brave", "label": "freshness ≤ T · header key", "labelAt": [1060, 400] }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "The freeze contract", "items": [
+      "Every tool is tier-map classified at startup — an unmapped call fails closed as a tool error",
+      "requery overwrites player args ({asof} → T); resource reroutes to a native tool",
+      "Every result is scrubbed before the player and before the cache — a hit can never re-leak"
+    ] },
+    { "dot": "violet", "title": "Two surfaces, one frozen core", "items": [
+      "claude lane: MCP-over-stdio proxy (mcp__dmproxy__dm_*) — portable to any MCP harness",
+      "pi lane: dist/adapters/pi/extension.js loads the same tiermap, natives, scrubber, cache",
+      "The cache key sha256(tool+args+T) has no harness component — one world per date"
+    ] },
+    { "dot": "rose", "title": "Outside the capsule on purpose", "items": [
+      "The scorer fetches post-T closes to grade predictions — the capsule never returns them",
+      "The player runs from an isolated temp cwd with a --tools allowlist",
+      "npm run leak-probe drives the surface adversarially; zero post-T dates may survive"
+    ] }
+  ]
+}

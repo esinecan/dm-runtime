@@ -45,7 +45,7 @@
 //
 // Usage:
 //   node probe/cross-backend/run-cross-backend.mjs --real-date 2026-08-14 \
-//        [--asof 2026-06-02] [--provider deepseek] [--model deepseek-v4-flash]
+//        [--asof 2026-06-02] [--provider deepseek] [--model deepseek-flash]
 //
 // --real-date is REQUIRED (bar 4 greps for it). Arm B needs ${PROVIDER}_API_KEY in
 // the environment (read, never persisted — same as run-gates.mjs). With no key,
@@ -134,7 +134,7 @@ function buildArmBPrompt(asof) {
 function parseArgs(argv) {
   const opts = {
     provider: "deepseek",
-    model: "deepseek-v4-flash",
+    model: process.env.DEEPSEEK_MODEL || "deepseek-flash",
     asof: "2026-06-02",
     realDate: null,
   };

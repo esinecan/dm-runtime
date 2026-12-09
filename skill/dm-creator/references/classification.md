@@ -4,10 +4,6 @@ The core of the DM compiler. Given one tool, produce a tier and an executable st
 or an honest refusal. Written against the runtime contract in `src/config.ts` and
 `src/proxy.ts`; every rule here is checkable against that code.
 
-Origin: the 05.08.2026 taxonomy session. Revised 11.08.2026 against what the v0/v1 build
-actually found — the third question and the introspection rule are both build findings,
-not design.
-
 ## The three questions
 
 The taxonomy session had two. The build added a third, and the third is the one that
@@ -127,13 +123,6 @@ Consequence for the compiler: had it classified `brave_web_search` from the Clau
 it would have failed Q3, marked the tool unbindable, and denied it — wrongly. The
 `freshness` argument is present and takes exactly the range syntax `dm_search` already
 uses against the raw HTTP API.
-
-**This also reopens one recorded v0 conclusion.** `config/README.md` and `REVIEW.md`
-record the 07.08 recon as finding that the brave-search downstream "exposes only
-`query`/`count`/`offset` — no freshness arg to inject", and generalize it to an argument
-against proxying *any* search MCP. That description matches the Claude-rendered view
-exactly. The server disagrees. The generalization should be re-derived from server-level
-schemas before it is relied on again.
 
 Scope of that reopening, stated narrowly: it does **not** argue for changing `dm_search`.
 That tool works, and native gives a hard four-field output allowlist a downstream
