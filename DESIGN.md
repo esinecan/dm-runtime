@@ -1,6 +1,8 @@
 # dm-runtime — DESIGN (v0)
 
-**Status:** authoritative. Workers implement against this file; deviations get bounced at review.
+**Status:** the v0 design (P1–P3). It stays authoritative for the tier taxonomy and the leak
+discipline. For what shipped after v0 (the pi player, the compiler skill, the pi hook adapter, the
+git surface and the cross-backend result), read `docs/CHRONICLE.md`, which wins any conflict.
 **Owner:** Eren (erenhome). Cortex task: `ea3fcc72`.
 **Origin:** design session 2026-08-05 ("AI prediction test framework design") + v0 scoping 2026-08-06.
 
@@ -81,8 +83,9 @@ dm-proxy  (this repo: TypeScript stdio MCP server)
 ```
 
 The **MCP-in-the-middle** shape is load-bearing: interception below the harness is what makes this
-portable to any MCP harness (pi is the v1 second target). Do not collapse the proxy into a set of
-standalone tools.
+portable to any MCP harness (pi became the second harness in P4). Do not collapse the proxy into a
+set of standalone tools. The pi hook adapter (`src/adapters/pi`, the hook arc W0–W6) is a second
+backend beside the proxy, not a replacement for it.
 
 ## v0 player-visible tool surface (deliberately tiny)
 
@@ -92,7 +95,8 @@ standalone tools.
 | `wayback_fetch(url)` | 2 | native: CDX API nearest snapshot ≤ T, extracted text, scrubbed, no banner |
 | `market_daily(ticker)` | 1a | native: Yahoo v8 chart API daily bars, truncated ≤ T (keyless, browser UA). Parse ONLY timestamp+quote arrays; the response `meta` object carries present-day price/time and must never be read or forwarded — prices are numbers, the scrubber cannot catch them. (Stooq was the original choice; dropped 06.08 — its CSV endpoint now sits behind a JS proof-of-work challenge for non-browser clients.) |
 
-No shell. Nothing else. Adding surface is a v1 concern (tier-map compiler skill).
+No shell. Nothing else. This is the v0 proxy surface. The pi hook adapter adds `bash`, file tools
+and a git surface under the same tier map (`config/pi-pilot/tiermap.json`).
 
 ## Prediction schema + scoring (phase 3)
 
@@ -115,8 +119,13 @@ capsule, not the science.
 - **P3 — runner + scorer:** per-date spawn of contained `claude -p` player with clock-lie prompt,
   prediction collection, resolver + Brier/accuracy report over ~10 sampled dates.
 
-Deferred to v1: DM-creator skill (the compiler), tier 3 + curator, tier 4 recursion, pi as second
-harness target, world-state cache (tiers 1–2 are consistent for free), curated-output audit pass.
+Deferred to v1, with status:
+- DM-creator skill (the compiler): shipped in P7 as `skill/dm-creator`. It emits tiers 3 and 4 as `deny`.
+- pi as second harness target: shipped in P4.
+- World-state cache: shipped. One shared cache served both P6 arms, and in W6 both backends.
+- Tier 3 + curator: not built.
+- Tier 4 recursion: not built.
+- Curated-output audit pass: not built.
 
 ## Stack & conventions
 

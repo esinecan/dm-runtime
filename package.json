@@ -2,7 +2,7 @@
   "name": "dm-runtime",
   "version": "0.1.0",
   "private": true,
-  "description": "MCP-in-the-middle time-frozen proxy (DM runtime) — retrocasting eval infrastructure. P2: freeze layer (requery/resource, native tools, scrubber).",
+  "description": "Time-frozen world for retrocasting eval, with two interception backends: a pi hook adapter and an MCP proxy.",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
